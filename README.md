@@ -38,13 +38,25 @@ it responds to dataset size: that is the lever to pull next.
 | `sen12mscrts/eval_sen12mscrts.py` | evaluation harness (RMSE/PSNR/SSIM/SAM) |
 | `sen12mscrts/compare.py` | comparison table against published numbers |
 | `run_training.sh` | driver for every stage: download, terrain, train, eval |
+| `scripts/` | one entry point per stage |
 
 ## Quick start
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r diffusion/requirements.txt "numpy<2"
-git clone https://github.com/PatrickTUM/UnCRtainTS ~/UnCRtainTS
-STAGES="smoke" ./run_training.sh
+scripts/setup.sh                      # venv, dependencies, UnCRtainTS, smoke test
+scripts/download.sh                   # 2 train ROIs + 1 test ROI of asiaWest, ~65 GB
+scripts/terrain.sh                    # SRTM covariates
+scripts/train.sh --fresh              # both models, then evaluation
+scripts/report.sh                     # overfitting check, metrics, figure
 ```
 
-Full instructions, including dataset download and the stage-by-stage run, are in `ЗАПУСК.md`.
+Every stage is a separate script under `scripts/`; each checks its prerequisites and stops
+with a clear message if something is missing. Settings are passed as environment variables:
+
+```bash
+EPOCHS=100 BATCH_SIZE=16 PATCH=128 NUM_WORKERS=16 scripts/train.sh --fresh
+```
+
+`run_training.sh` is the underlying driver, selected by `STAGES`; the scripts are thin
+wrappers around it. Full instructions, including how much data to fetch and what the numbers
+mean, are in `ЗАПУСК.md`.
