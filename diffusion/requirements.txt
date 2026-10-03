@@ -1,0 +1,8 @@
+torch>=2.0
+numpy
+scipy
+rasterio
+pyproj
+tqdm
+s2cloudless
+natsort

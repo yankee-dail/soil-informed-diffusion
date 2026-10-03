@@ -1,0 +1,14 @@
+{
+  "model": "my_adapter:predict",
+  "n_samples": 300,
+  "input_t": 3,
+  "metrics": {
+    "RMSE": 0.11623168955246607,
+    "MAE": 0.0921044779320558,
+    "PSNR": 18.81932015251239,
+    "SAM": 33.60193991978963,
+    "SSIM": 0.187552056029829
+  },
+  "seconds": 3632.3,
+  "dry_run": false
+}

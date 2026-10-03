@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+diffusion/runs/
+diffusion/terrain_cache/
+diffusion/band_stats.pt
+logs/
+results_broken/

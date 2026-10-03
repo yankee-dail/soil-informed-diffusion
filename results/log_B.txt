@@ -1,0 +1,13 @@
+G3_null seed 102 done in 80s
+G3_null seed 103 done in 75s
+G3_null seed 104 done in 74s
+G4_flow_routed seed 100 done in 78s
+G4_flow_routed seed 101 done in 76s
+G4_flow_routed seed 102 done in 81s
+G4_flow_routed seed 103 done in 82s
+G4_flow_routed seed 104 done in 81s
+G5_directional_long seed 100 done in 81s
+G5_directional_long seed 101 done in 81s
+G5_directional_long seed 102 done in 81s
+G5_directional_long seed 103 done in 79s
+G5_directional_long seed 104 done in 81s

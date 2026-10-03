@@ -1,0 +1,12 @@
+{
+  "_provenance": "Values transcribed from Table 1 of P. Ebel, V. Sainte Fare Garnot, M. Schmitt, J. D. Wegner, X. X. Zhu, 'UnCRtainTS: Uncertainty Quantification for Cloud Removal in Optical Satellite Time Series', CVPRW 2023, pp. 2086-2096, doi:10.1109/CVPRW59228.2023.00202. SEN12MS-CR-TS test split, T=3 input frames, all 13 Sentinel-2 bands. Re-check against the PDF before publication.",
+  "setting": {"dataset": "SEN12MS-CR-TS", "split": "test", "input_frames": 3},
+  "rows": {
+    "least_cloudy": {"RMSE": 0.079, "PSNR": null,  "SSIM": 0.815, "SAM": 12.204},
+    "DSen2-CR":     {"RMSE": 0.060, "PSNR": 26.04, "SSIM": 0.810, "SAM": 12.147},
+    "STGAN":        {"RMSE": 0.057, "PSNR": 25.42, "SSIM": 0.818, "SAM": 12.548},
+    "CR-TS Net":    {"RMSE": 0.051, "PSNR": 26.68, "SSIM": 0.836, "SAM": 10.657},
+    "U-TAE":        {"RMSE": 0.051, "PSNR": 27.05, "SSIM": 0.849, "SAM": 11.649},
+    "UnCRtainTS":   {"RMSE": 0.051, "PSNR": 27.84, "SSIM": 0.866, "SAM": 10.160}
+  }
+}

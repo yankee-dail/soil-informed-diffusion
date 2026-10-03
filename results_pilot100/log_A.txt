@@ -1,0 +1,8 @@
+G1_terrain_driven seed 100 done in 44s
+G1_terrain_driven seed 101 done in 45s
+G1_terrain_driven seed 102 done in 41s
+G2_mixed seed 100 done in 40s
+G2_mixed seed 101 done in 39s
+G2_mixed seed 102 done in 40s
+G3_null seed 100 done in 41s
+G3_null seed 101 done in 40s
