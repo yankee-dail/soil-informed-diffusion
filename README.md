@@ -40,24 +40,116 @@ it responds to dataset size: that is the lever to pull next.
 | `run_training.sh` | driver for every stage: download, terrain, train, eval |
 | `scripts/` | one entry point per stage |
 
-## Quick start
+## Running it, start to finish
+
+Each script checks its prerequisites and stops with a clear message if something is missing,
+so the order below is also the order in which things can go wrong. Steps 2 and 5 take hours;
+run them under `tmux`. Any step can be repeated: finished work is skipped and training resumes
+from its last checkpoint.
 
 ```bash
-scripts/setup.sh                      # venv, dependencies, UnCRtainTS, smoke test
-scripts/download.sh                   # 2 train ROIs + 1 test ROI of asiaWest, ~65 GB
-scripts/download_all.sh               # or every region, 617 GiB, for the official split
-scripts/terrain.sh                    # SRTM covariates
-scripts/train.sh --fresh              # both models, then evaluation
-scripts/report.sh                     # overfitting check, metrics, figure
+git clone git@github.com:yankee-dail/soil-informed-diffusion.git
+cd soil-informed-diffusion
 ```
 
-Every stage is a separate script under `scripts/`; each checks its prerequisites and stops
-with a clear message if something is missing. Settings are passed as environment variables:
+**1. Environment** — virtualenv, dependencies, UnCRtainTS, then a smoke test on synthetic
+data. A few minutes, no GPU or dataset needed. If this fails, nothing below will work.
 
 ```bash
-EPOCHS=100 BATCH_SIZE=16 PATCH=128 NUM_WORKERS=16 scripts/train.sh --fresh
+scripts/setup.sh
 ```
+
+**2. Data.** Either the whole dataset, which is what makes the evaluation comparable with the
+published table, or a subset to try things out. Sizes are per region, train and test, S2 and
+S1 together: asiaWest 86 GiB, africa 95, america 105, asiaEast 119, europa 213, all five 617.
+
+```bash
+scripts/download_all.sh -n                    # how much space is needed vs free
+scripts/download_all.sh                       # all five regions, 617 GiB
+scripts/download_all.sh -j 3 -d /mnt/data     # three at a time, elsewhere
+```
+
+A smaller start, and the validation ROI, which is a separate download and without which there
+is no `best.pt`:
+
+```bash
+scripts/download.sh                           # 2 train + 1 test ROI of asiaWest, ~65 GB
+scripts/download.sh asiaWest "ROIs1868/127" ""  # the asiaWest validation ROI
+```
+
+**3. Terrain covariates** — SRTM elevation, slope and a TWI proxy per patch. Minutes, no GDAL
+required. Skip only if training with `USE_TERRAIN=0`; the ablation is meaningless without it.
+
+```bash
+scripts/terrain.sh
+```
+
+**4. Timing** — measure seconds per step before committing to a long run.
+
+```bash
+scripts/speed.sh
+```
+
+**5. Training and evaluation.** Each variant trains two models, with and without terrain
+conditioning, and evaluates both against the `least_cloudy` baseline.
+
+```bash
+scripts/variants.sh                           # both variants, then a side-by-side table
+scripts/variants.sh base                      # just the first
+VARIANT=v2 scripts/train.sh --fresh           # one variant by hand
+```
+
+On a machine with a real GPU and the whole dataset:
+
+```bash
+REGION=all CLOUD_MASKS=s2cloudless_mask EPOCHS=100 BATCH_SIZE=16 PATCH=128 \
+    NUM_WORKERS=16 PATIENCE=10 SNAPSHOT_EVERY=10 scripts/variants.sh
+```
+
+`REGION=all` selects the authors' official split, whose test set spans every continent; it
+applies to training and evaluation only, since the archives are published per region.
+`CLOUD_MASKS=s2cloudless_mask` is the authors' own detector and belongs in any run whose
+numbers are meant to be compared with theirs — it segfaults on macOS but is fine on Linux.
+
+**6. Report** — train versus test error, the metrics table and a qualitative figure.
+
+```bash
+scripts/report.sh                             # VARIANT=v2 scripts/report.sh for the other
+scripts/eval.sh 50                            # a quick evaluation on 50 samples
+EVAL_CKPT=best.pt scripts/eval.sh             # score the best epoch instead of the last
+```
+
+Results land in `results_diffusion/` as `least_cloudy.json` and `<variant>_terrain.json`,
+`<variant>_noterrain.json`, with the figure in `diffusion/figure_<variant>.png`.
+
+### Variants
+
+Two independent answers, sharing only the data and the terrain cache:
+
+| variant | diffusion target | loss weighting |
+|---|---|---|
+| `base` | the scene itself | uniform |
+| `v2` | residual from the least cloudy input frame | min-SNR |
+
+Separate run directories, separate band statistics and separate result files, so neither can
+influence the other.
+
+### Settings
+
+Everything is an environment variable. The ones that matter most:
+
+| | default | |
+|---|---|---|
+| `EPOCHS` | 40 | |
+| `BATCH_SIZE` | 8 | 16-32 on a 4090 |
+| `PATCH` | 0 | 128 adds random crops |
+| `NUM_WORKERS` | 6 | set to the core count; cloud masks are CPU-bound |
+| `SEED` | 0 | vary it to repeat the ablation |
+| `EMA` | 0.999 | sampling uses these weights |
+| `PATIENCE` | 0 | stop after N epochs without a better validation loss |
+| `EVAL_SAMPLES` | 1 | average several diffusion draws |
+| `CLOUD_MASKS` | `cloud_cloudshadow_mask` | `s2cloudless_mask` for published comparability |
 
 `run_training.sh` is the underlying driver, selected by `STAGES`; the scripts are thin
-wrappers around it. Full instructions, including how much data to fetch and what the numbers
-mean, are in `ЗАПУСК.md`.
+wrappers around it. The full runbook, including hardware notes, known failures and what the
+numbers do and do not mean, is in `ЗАПУСК.md`.
