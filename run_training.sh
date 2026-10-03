@@ -28,16 +28,24 @@ AUGMENT="${AUGMENT:-1}"
 SEED="${SEED:-0}"
 SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-0}"
 EMA="${EMA:-0.999}"
+VARIANT="${VARIANT:-base}"
+case "$VARIANT" in
+  base) TARGET_MODE="${TARGET_MODE:-absolute}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}" ;;
+  v2)   TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-min_snr}" ;;
+  *)    TARGET_MODE="${TARGET_MODE:-absolute}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}" ;;
+esac
+STATS_CACHE="${STATS_CACHE:-$DIFF_DIR/band_stats_${VARIANT}.pt}"
 VAL_BATCHES="${VAL_BATCHES:-16}"
 PATIENCE="${PATIENCE:-0}"
 LOG_EVERY="${LOG_EVERY:-20}"
 EVAL_STEPS="${EVAL_STEPS:-50}"
 EVAL_BATCH="${EVAL_BATCH:-1}"
 EVAL_SAMPLES="${EVAL_SAMPLES:-1}"
+EVAL_CKPT="${EVAL_CKPT:-last.pt}"
 EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-}"
 
-RUN_TERRAIN="$DIFF_DIR/runs/exp_terrain"
-RUN_NOTERRAIN="$DIFF_DIR/runs/exp_noterrain"
+RUN_TERRAIN="$DIFF_DIR/runs/${VARIANT}_terrain"
+RUN_NOTERRAIN="$DIFF_DIR/runs/${VARIANT}_noterrain"
 RESULTS="$ROOT_DIR/results_diffusion"
 LOG_DIR="$ROOT_DIR/logs"
 mkdir -p "$RESULTS" "$LOG_DIR"
@@ -66,7 +74,8 @@ train() {
       --epochs "$EPOCHS" --batch_size "$BATCH_SIZE" --patch "$PATCH" --base_ch "$BASE_CH" \
       --num_workers "$NUM_WORKERS" --cloud_masks "$CLOUD_MASKS" --log_every "$LOG_EVERY" \
       --augment "$AUGMENT" --seed "$SEED" --snapshot_every "$SNAPSHOT_EVERY" \
-      --ema "$EMA" --val_batches "$VAL_BATCHES" --patience "$PATIENCE" --out "$out" ${targs[@]+"${targs[@]}"} \
+      --ema "$EMA" --val_batches "$VAL_BATCHES" --patience "$PATIENCE" \
+      --target "$TARGET_MODE" --loss_weight "$LOSS_WEIGHT" --stats_cache "$STATS_CACHE" --out "$out" ${targs[@]+"${targs[@]}"} \
       ${resume[@]+"${resume[@]}"} "$@") 2>&1 | tee -a "$LOG_DIR/$(basename "$out").log"
 }
 
@@ -167,15 +176,15 @@ if has eval; then
       --model least_cloudy --out "$RESULTS/least_cloudy.json") 2>&1 | tee -a "$LOG_DIR/eval.log"
 
   jsons=("$RESULTS/least_cloudy.json")
-  if [[ -f "$RUN_TERRAIN/last.pt" ]]; then
+  if [[ -f "$RUN_TERRAIN/$EVAL_CKPT" ]]; then
     log "eval: diffusion WITH terrain"
-    evaluate "$RUN_TERRAIN/last.pt" "$RESULTS/diffusion.json" "$TERRAIN_CACHE"
-    jsons+=("$RESULTS/diffusion.json")
+    evaluate "$RUN_TERRAIN/$EVAL_CKPT" "$RESULTS/${VARIANT}_terrain.json" "$TERRAIN_CACHE"
+    jsons+=("$RESULTS/${VARIANT}_terrain.json")
   fi
-  if [[ -f "$RUN_NOTERRAIN/last.pt" ]]; then
+  if [[ -f "$RUN_NOTERRAIN/$EVAL_CKPT" ]]; then
     log "eval: diffusion WITHOUT terrain (ablation)"
-    evaluate "$RUN_NOTERRAIN/last.pt" "$RESULTS/diffusion_noterrain.json" ""
-    jsons+=("$RESULTS/diffusion_noterrain.json")
+    evaluate "$RUN_NOTERRAIN/$EVAL_CKPT" "$RESULTS/${VARIANT}_noterrain.json" ""
+    jsons+=("$RESULTS/${VARIANT}_noterrain.json")
   fi
 
   log "compare"

@@ -50,13 +50,13 @@ class EMA:
 
 
 @torch.no_grad()
-def validation_loss(net, diffusion, loader, terrain_cache, stats, device, seed=1234):
+def validation_loss(net, diffusion, loader, terrain_cache, stats, device, seed=1234, residual=False):
     """Epsilon MSE on held-out patches with a fixed noise draw, so epochs are comparable."""
     net.eval()
     g = torch.Generator(device="cpu").manual_seed(seed)
     total, n = 0.0, 0
     for batch in loader:
-        x0, cond = build_conditioning(batch, terrain_cache, stats)
+        x0, cond = build_conditioning(batch, terrain_cache, stats, residual=residual)
         x0, cond = x0.to(device), cond.to(device)
         b = x0.shape[0]
         for t_val in (100, 400, 800):
@@ -126,6 +126,10 @@ def main():
     ap.add_argument("--resume", default=None)
     ap.add_argument("--dry_run", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--target", default="absolute", choices=["absolute", "residual"],
+                    help="residual trains on target minus the least cloudy input frame")
+    ap.add_argument("--loss_weight", default="uniform", choices=["uniform", "min_snr"])
+    ap.add_argument("--min_snr_gamma", type=float, default=5.0)
     ap.add_argument("--ema", type=float, default=0.999, help="EMA decay for the sampling weights (0 disables)")
     ap.add_argument("--val_batches", type=int, default=16, help="held-out batches scored each epoch (0 disables)")
     ap.add_argument("--patience", type=int, default=0, help="stop after N epochs without a better validation loss")
@@ -141,12 +145,13 @@ def main():
     torch.manual_seed(a.seed)
     np.random.seed(a.seed)
     device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
-    print("device:", device, "seed:", a.seed)
+    print("device:", device, "seed:", a.seed, "target:", a.target, "loss:", a.loss_weight)
     os.makedirs(a.out, exist_ok=True)
 
     ds = build_dataset(a)
     dl = DataLoader(ds, batch_size=a.batch_size, shuffle=True, num_workers=0 if a.dry_run else a.num_workers, drop_last=True)
 
+    residual = a.target == "residual"
     val_dl = None
     if a.val_batches:
         try:
@@ -180,7 +185,7 @@ def main():
         subset = torch.utils.data.Subset(ds, sorted({int(i) for i in span}))
         stat_dl = DataLoader(subset, batch_size=a.batch_size, shuffle=False,
                              num_workers=0 if a.dry_run else a.num_workers)
-        stats = band_stats(stat_dl, max_batches=a.stat_batches)
+        stats = band_stats(stat_dl, max_batches=a.stat_batches, residual=residual)
         if a.stats_cache:
             torch.save(stats, a.stats_cache)
             print(f"band statistics cached to {a.stats_cache}", flush=True)
@@ -212,12 +217,13 @@ def main():
         bar = tqdm(dl, desc=f"epoch {epoch+1}/{a.epochs}", unit="step",
                    dynamic_ncols=True, mininterval=2.0)
         for batch in bar:
-            x0, cond = build_conditioning(batch, terrain_cache, stats)
+            x0, cond = build_conditioning(batch, terrain_cache, stats, residual=residual)
             x0, cond = random_crop(x0, cond, a.patch)
             if a.augment:
                 x0, cond = augment(x0, cond)
             x0, cond = x0.to(device), cond.to(device)
-            loss = diffusion.training_loss(net, x0, cond)
+            loss = diffusion.training_loss(net, x0, cond, weighting=a.loss_weight,
+                                           gamma=a.min_snr_gamma)
             opt.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
@@ -237,7 +243,8 @@ def main():
             if a.max_steps and gstep >= a.max_steps:
                 break
         bar.close()
-        val = validation_loss(net, diffusion, val_dl, terrain_cache, stats, device) if val_dl else None
+        val = validation_loss(net, diffusion, val_dl, terrain_cache, stats, device,
+                                      residual=residual) if val_dl else None
         msg = f"epoch {epoch+1}/{a.epochs}  loss={running/max(n,1):.4f}"
         if val is not None:
             gap = val / max(running / max(n, 1), 1e-9)
@@ -252,6 +259,7 @@ def main():
                     "cond_ch": cch, "base_ch": a.base_ch, "diffusion_steps": a.diffusion_steps,
                     "input_t": a.input_t, "band_stats": stats, "train_crop": a.patch,
                     "train_terrain": terrain_cache is not None, "seed": a.seed,
+                    "target_mode": a.target, "loss_weight": a.loss_weight,
                     "ema": ema.state_dict() if ema is not None else None,
                     "val": val, "best_val": best_val}, ck_path)
         if val is not None:

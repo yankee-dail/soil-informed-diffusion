@@ -14,7 +14,7 @@ sys.path.insert(0, HERE)
 
 from model import UNet
 from gaussian_diffusion import GaussianDiffusion
-from data import build_conditioning, unscale, denormalise
+from data import build_conditioning, unscale, denormalise, reference_frame
 try:
     from terrain import TerrainCache
 except ImportError:
@@ -45,6 +45,7 @@ def _lazy_load():
     _state["net"] = net
     _state["diffusion"] = diffusion
     _state["band_stats"] = ck.get("band_stats")
+    _state["residual"] = ck.get("target_mode", "absolute") == "residual"
     if _state["band_stats"] is None:
         print("[my_adapter] WARNING: checkpoint has no band_stats; falling back to the old "
               "[-1, 1] mapping, which does not match a run trained with standardisation",
@@ -53,7 +54,8 @@ def _lazy_load():
         _state["terrain_cache"] = TerrainCache(_TERRAIN_DIR)
     print(f"[my_adapter] loaded {_CKPT_PATH} on {_device}, cond_ch={ck['cond_ch']}, "
           f"ddim_steps={_DDIM_STEPS}, terrain={'on' if _state['terrain_cache'] else 'off'}, "
-          f"weights={which}, samples={_SAMPLES}", file=sys.stderr)
+          f"weights={which}, samples={_SAMPLES}, "
+          f"target={ck.get('target_mode', 'absolute')}", file=sys.stderr)
 
 
 @torch.no_grad()
@@ -61,7 +63,8 @@ def predict(batch):
     _lazy_load()
     net, diffusion = _state["net"], _state["diffusion"]
     stats = _state["band_stats"]
-    x0, cond = build_conditioning(batch, _state["terrain_cache"], stats)
+    residual = _state["residual"]
+    x0, cond = build_conditioning(batch, _state["terrain_cache"], stats, residual=residual)
     cond = cond.to(_device)
     shape = (cond.shape[0], 13, cond.shape[2], cond.shape[3])
 
@@ -72,5 +75,11 @@ def predict(batch):
         acc = x0_pred if acc is None else acc + x0_pred
     x0_pred = acc / _SAMPLES
 
-    out = denormalise(x0_pred, stats) if stats is not None else unscale(x0_pred)
+    if stats is None:
+        out = unscale(x0_pred)
+    elif residual:
+        out = (denormalise(x0_pred, stats, clamp=False)
+               + reference_frame(batch).to(_device)).clamp(0, 1)
+    else:
+        out = denormalise(x0_pred, stats)
     return out.cpu().numpy()

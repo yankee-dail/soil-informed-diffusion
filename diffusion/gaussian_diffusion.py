@@ -39,14 +39,29 @@ class GaussianDiffusion:
         sb = self.sqrt_1m_ac[t][:, None, None, None]
         return sa * x0 + sb * noise, noise
 
-    def training_loss(self, net, x0, cond, t=None):
-        """x0 in [-1, 1], shape (B, C, H, W). cond: conditioning tensor, same H, W."""
+    def snr(self, t):
+        ac = self.alphas_cumprod[t]
+        return ac / (1.0 - ac)
+
+    def training_loss(self, net, x0, cond, t=None, weighting="uniform", gamma=5.0):
+        """Epsilon MSE over x0 (B, C, H, W) and its conditioning.
+
+        weighting='min_snr' applies min(SNR, gamma)/SNR per sample, which moves weight onto
+        the low-noise steps where fine detail is decided and where a uniformly weighted model
+        stays worst.
+        """
         b = x0.shape[0]
         if t is None:
             t = torch.randint(0, self.T, (b,), device=x0.device)
         x_t, noise = self.q_sample(x0, t)
         pred = net(x_t, cond, t)
-        return F.mse_loss(pred, noise)
+        if weighting == "uniform":
+            return F.mse_loss(pred, noise)
+        if weighting != "min_snr":
+            raise ValueError(f"unknown weighting {weighting!r}")
+        snr = self.snr(t)
+        w = (torch.clamp(snr, max=gamma) / snr)[:, None, None, None]
+        return (w * (pred - noise) ** 2).mean()
 
     @torch.no_grad()
     def ddim_sample(self, net, cond, shape, n_steps: int = 50, eta: float = 0.0, x0_clip: float = 6.0):

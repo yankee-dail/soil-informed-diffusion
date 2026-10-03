@@ -22,7 +22,7 @@ def unscale(x):
     return ((x + 1.0) / 2.0).clamp(0, 1)
 
 
-def band_stats(loader, max_batches=40):
+def band_stats(loader, max_batches=40, residual=False):
     """Per-band mean/std of the target over a few batches, as (2, 13)."""
     tot = torch.zeros(S2_BANDS, dtype=torch.float64)
     tot_sq = torch.zeros(S2_BANDS, dtype=torch.float64)
@@ -30,7 +30,10 @@ def band_stats(loader, max_batches=40):
     for i, batch in enumerate(loader):
         if i >= max_batches:
             break
-        t = _stack_frames(batch["target"]["S2"]).double()
+        t = _stack_frames(batch["target"]["S2"]).float()
+        if residual:
+            t = t - reference_frame(batch)
+        t = t.double()
         tot += t.sum(dim=(0, 2, 3))
         tot_sq += (t ** 2).sum(dim=(0, 2, 3))
         n += t.shape[0] * t.shape[2] * t.shape[3]
@@ -48,11 +51,21 @@ def normalise(x, stats):
     return (x - m.repeat(reps)[None, :, None, None]) / sd.repeat(reps)[None, :, None, None]
 
 
-def denormalise(x, stats):
-    """Inverse of normalise, back to the loader's [0, 1] reflectance scale."""
+def denormalise(x, stats, clamp=True):
+    """Inverse of normalise. clamp=False leaves residuals, which are legitimately negative."""
     m, sd = stats[0].to(x.device), stats[1].to(x.device)
     reps = x.shape[1] // S2_BANDS
-    return (x * sd.repeat(reps)[None, :, None, None] + m.repeat(reps)[None, :, None, None]).clamp(0, 1)
+    out = x * sd.repeat(reps)[None, :, None, None] + m.repeat(reps)[None, :, None, None]
+    return out.clamp(0, 1) if clamp else out
+
+
+def reference_frame(batch):
+    """The least cloudy input frame, (B, 13, H, W), used as the basis in residual mode."""
+    inp = batch["input"]
+    frames = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in inp["S2"]], dim=1)
+    cov = torch.stack([torch.as_tensor(c, dtype=torch.float32) for c in inp["coverage"]], dim=1)
+    best = cov.argmin(dim=1)
+    return frames[torch.arange(frames.shape[0]), best]
 
 
 def _stack_frames(frame_list):
@@ -71,7 +84,7 @@ def _coverage_maps(coverage_list, H, W):
 _terrain_misses = []
 
 
-def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3):
+def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3, residual=False):
     """stats: (2, 13) per-band mean/std from band_stats(); without it the old [-1, 1] mapping is
     used, which only works for data that actually fills [0, 1] (the mock dataset)."""
     inp = batch["input"]
@@ -113,6 +126,8 @@ def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3):
     S1 = scale_to_pm1(S1)
     cond = torch.cat([S2, cov, S1, terr], dim=1)
     target = _stack_frames(batch["target"]["S2"])
+    if residual:
+        target = target - reference_frame(batch)
     x0 = normalise(target, stats) if stats is not None else scale_to_pm1(target)
     return x0, cond
 
