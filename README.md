@@ -45,6 +45,7 @@ it responds to dataset size: that is the lever to pull next.
 ```bash
 scripts/setup.sh                      # venv, dependencies, UnCRtainTS, smoke test
 scripts/download.sh                   # 2 train ROIs + 1 test ROI of asiaWest, ~65 GB
+scripts/download_all.sh               # or every region, 617 GiB, for the official split
 scripts/terrain.sh                    # SRTM covariates
 scripts/train.sh --fresh              # both models, then evaluation
 scripts/report.sh                     # overfitting check, metrics, figure

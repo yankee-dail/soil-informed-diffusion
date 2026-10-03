@@ -81,6 +81,7 @@ if has setup; then
 fi
 
 if has download; then
+  [[ "$REGION" == all ]] && die "There is no archive for REGION=all; the data is published per region. Use scripts/download_all.sh, then train with REGION=all."
   log "download $REGION: train [$TRAIN_ROIS] test [$TEST_ROIS] -> $DATA_DIR"
   mkdir -p "$DATA_DIR"
   base="https://dataserv.ub.tum.de/s"
