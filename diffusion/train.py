@@ -83,7 +83,9 @@ def main():
     ap.add_argument("--out", default="runs/exp1")
     ap.add_argument("--resume", default=None)
     ap.add_argument("--dry_run", action="store_true")
+    ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--augment", type=int, default=1, help="random flips/rotations (0 to disable)")
+    ap.add_argument("--snapshot_every", type=int, default=0, help="also keep a copy every N epochs")
     ap.add_argument("--stats_cache", default=os.path.join(HERE, "band_stats.pt"),
                     help="shared cache so every run normalises identically; '' to recompute each time")
     ap.add_argument("--stat_batches", type=int, default=40, help="batches used to estimate per-band target statistics")
@@ -91,8 +93,10 @@ def main():
     ap.add_argument("--max_steps", type=int, default=0, help="stop after N optimizer steps (0 = full epochs); useful for the smoke test")
     a = ap.parse_args()
 
+    torch.manual_seed(a.seed)
+    np.random.seed(a.seed)
     device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
-    print("device:", device)
+    print("device:", device, "seed:", a.seed)
     os.makedirs(a.out, exist_ok=True)
 
     ds = build_dataset(a)
@@ -109,8 +113,10 @@ def main():
         print(f"band statistics loaded from {a.stats_cache}", flush=True)
     if stats is None:
         print("computing per-band target statistics ...", flush=True)
-        stat_dl = DataLoader(ds, batch_size=a.batch_size, shuffle=False,
-                             num_workers=0 if a.dry_run else a.num_workers, drop_last=True)
+        span = torch.linspace(0, max(len(ds) - 1, 0), steps=min(a.stat_batches * a.batch_size, len(ds)))
+        subset = torch.utils.data.Subset(ds, sorted({int(i) for i in span}))
+        stat_dl = DataLoader(subset, batch_size=a.batch_size, shuffle=False,
+                             num_workers=0 if a.dry_run else a.num_workers)
         stats = band_stats(stat_dl, max_batches=a.stat_batches)
         if a.stats_cache:
             torch.save(stats, a.stats_cache)
@@ -163,10 +169,14 @@ def main():
         bar.close()
         print(f"epoch {epoch+1}/{a.epochs}  loss={running/max(n,1):.4f}  ({time.time()-t0:.0f}s elapsed)", flush=True)
         ck_path = os.path.join(a.out, "last.pt")
+        if a.snapshot_every and (epoch + 1) % a.snapshot_every == 0:
+            import shutil
+            if os.path.exists(ck_path):
+                shutil.copyfile(ck_path, os.path.join(a.out, f"epoch{epoch:03d}.pt"))
         torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "gstep": gstep,
                     "cond_ch": cch, "base_ch": a.base_ch, "diffusion_steps": a.diffusion_steps,
                     "input_t": a.input_t, "band_stats": stats, "train_crop": a.patch,
-                    "train_terrain": terrain_cache is not None}, ck_path)
+                    "train_terrain": terrain_cache is not None, "seed": a.seed}, ck_path)
         if a.max_steps and gstep >= a.max_steps:
             break
     print("done. checkpoint:", os.path.join(a.out, "last.pt"))

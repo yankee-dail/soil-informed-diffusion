@@ -1,6 +1,8 @@
 """Batch -> (x0, cond) tensors for the diffusion model."""
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import torch
 
@@ -66,6 +68,9 @@ def _coverage_maps(coverage_list, H, W):
     return cov[:, :, None, None].expand(-1, -1, H, W)
 
 
+_terrain_misses = []
+
+
 def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3):
     """stats: (2, 13) per-band mean/std from band_stats(); without it the old [-1, 1] mapping is
     used, which only works for data that actually fills [0, 1] (the mock dataset)."""
@@ -97,8 +102,11 @@ def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3):
                     a = (a - a.mean(dim=(-2, -1), keepdim=True)) / (a.std(dim=(-2, -1), keepdim=True) + 1e-3)
                     terr[b, :n_terrain_ch] = a
                     terr[b, n_terrain_ch] = 1.0
-            except Exception:
-                pass
+            except Exception as exc:
+                _terrain_misses.append(str(exc))
+                if len(_terrain_misses) == 1:
+                    print(f"[data] terrain lookup failed ({exc}); those channels stay zero with "
+                          f"the validity flag off", file=sys.stderr)
 
 
     S2 = normalise(S2, stats) if stats is not None else scale_to_pm1(S2)

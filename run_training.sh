@@ -25,6 +25,8 @@ BASE_CH="${BASE_CH:-48}"
 NUM_WORKERS="${NUM_WORKERS:-6}"
 SPEED_STEPS="${SPEED_STEPS:-500}"
 AUGMENT="${AUGMENT:-1}"
+SEED="${SEED:-0}"
+SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-0}"
 LOG_EVERY="${LOG_EVERY:-20}"
 EVAL_STEPS="${EVAL_STEPS:-50}"
 EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-}"
@@ -58,7 +60,7 @@ train() {
   (cd "$DIFF_DIR" && "$PY" train.py --repo "$REPO" --root "$TRAIN_ROOT" --region "$REGION" \
       --epochs "$EPOCHS" --batch_size "$BATCH_SIZE" --patch "$PATCH" --base_ch "$BASE_CH" \
       --num_workers "$NUM_WORKERS" --cloud_masks "$CLOUD_MASKS" --log_every "$LOG_EVERY" \
-      --augment "$AUGMENT" --out "$out" ${targs[@]+"${targs[@]}"} \
+      --augment "$AUGMENT" --seed "$SEED" --snapshot_every "$SNAPSHOT_EVERY" --out "$out" ${targs[@]+"${targs[@]}"} \
       ${resume[@]+"${resume[@]}"} "$@") 2>&1 | tee -a "$LOG_DIR/$(basename "$out").log"
 }
 
