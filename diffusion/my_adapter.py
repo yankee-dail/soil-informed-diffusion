@@ -23,6 +23,9 @@ except ImportError:
 _CKPT_PATH = os.environ.get("DIFF_CKPT", os.path.join(HERE, "runs", "exp1", "last.pt"))
 _TERRAIN_DIR = os.environ.get("DIFF_TERRAIN", None)
 _DDIM_STEPS = int(os.environ.get("DIFF_STEPS", "50"))
+_SAMPLES = int(os.environ.get("DIFF_SAMPLES", "1"))
+_SEED = int(os.environ.get("DIFF_SEED", "1234"))
+_USE_EMA = os.environ.get("DIFF_EMA", "1") != "0"
 
 _device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 _state = {"net": None, "diffusion": None, "terrain_cache": None}
@@ -33,7 +36,10 @@ def _lazy_load():
         return
     ck = torch.load(_CKPT_PATH, map_location=_device)
     net = UNet(cond_ch=ck["cond_ch"], base=ck.get("base_ch", 48)).to(_device)
-    net.load_state_dict(ck["net"])
+    weights, which = ck["net"], "raw"
+    if _USE_EMA and ck.get("ema"):
+        weights, which = ck["ema"], "ema"
+    net.load_state_dict(weights)
     net.eval()
     diffusion = GaussianDiffusion(T=ck.get("diffusion_steps", 1000), device=_device)
     _state["net"] = net
@@ -46,7 +52,8 @@ def _lazy_load():
     if _TERRAIN_DIR and TerrainCache is not None:
         _state["terrain_cache"] = TerrainCache(_TERRAIN_DIR)
     print(f"[my_adapter] loaded {_CKPT_PATH} on {_device}, cond_ch={ck['cond_ch']}, "
-          f"ddim_steps={_DDIM_STEPS}, terrain={'on' if _state['terrain_cache'] else 'off'}", file=sys.stderr)
+          f"ddim_steps={_DDIM_STEPS}, terrain={'on' if _state['terrain_cache'] else 'off'}, "
+          f"weights={which}, samples={_SAMPLES}", file=sys.stderr)
 
 
 @torch.no_grad()
@@ -57,6 +64,13 @@ def predict(batch):
     x0, cond = build_conditioning(batch, _state["terrain_cache"], stats)
     cond = cond.to(_device)
     shape = (cond.shape[0], 13, cond.shape[2], cond.shape[3])
-    x0_pred = diffusion.ddim_sample(net, cond, shape, n_steps=_DDIM_STEPS)
+
+    acc = None
+    for k in range(_SAMPLES):
+        torch.manual_seed(_SEED + k)
+        x0_pred = diffusion.ddim_sample(net, cond, shape, n_steps=_DDIM_STEPS)
+        acc = x0_pred if acc is None else acc + x0_pred
+    x0_pred = acc / _SAMPLES
+
     out = denormalise(x0_pred, stats) if stats is not None else unscale(x0_pred)
     return out.cpu().numpy()

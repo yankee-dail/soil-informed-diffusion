@@ -27,8 +27,13 @@ SPEED_STEPS="${SPEED_STEPS:-500}"
 AUGMENT="${AUGMENT:-1}"
 SEED="${SEED:-0}"
 SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-0}"
+EMA="${EMA:-0.999}"
+VAL_BATCHES="${VAL_BATCHES:-16}"
+PATIENCE="${PATIENCE:-0}"
 LOG_EVERY="${LOG_EVERY:-20}"
 EVAL_STEPS="${EVAL_STEPS:-50}"
+EVAL_BATCH="${EVAL_BATCH:-1}"
+EVAL_SAMPLES="${EVAL_SAMPLES:-1}"
 EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-}"
 
 RUN_TERRAIN="$DIFF_DIR/runs/exp_terrain"
@@ -60,16 +65,17 @@ train() {
   (cd "$DIFF_DIR" && "$PY" train.py --repo "$REPO" --root "$TRAIN_ROOT" --region "$REGION" \
       --epochs "$EPOCHS" --batch_size "$BATCH_SIZE" --patch "$PATCH" --base_ch "$BASE_CH" \
       --num_workers "$NUM_WORKERS" --cloud_masks "$CLOUD_MASKS" --log_every "$LOG_EVERY" \
-      --augment "$AUGMENT" --seed "$SEED" --snapshot_every "$SNAPSHOT_EVERY" --out "$out" ${targs[@]+"${targs[@]}"} \
+      --augment "$AUGMENT" --seed "$SEED" --snapshot_every "$SNAPSHOT_EVERY" \
+      --ema "$EMA" --val_batches "$VAL_BATCHES" --patience "$PATIENCE" --out "$out" ${targs[@]+"${targs[@]}"} \
       ${resume[@]+"${resume[@]}"} "$@") 2>&1 | tee -a "$LOG_DIR/$(basename "$out").log"
 }
 
 evaluate() {
-  local envs=(PYTHONPATH=. DIFF_CKPT="$1" DIFF_STEPS="$EVAL_STEPS")
+  local envs=(PYTHONPATH=. DIFF_CKPT="$1" DIFF_STEPS="$EVAL_STEPS" DIFF_SAMPLES="$EVAL_SAMPLES")
   [[ -n "$3" ]] && envs+=(DIFF_TERRAIN="$3")
   (cd "$DIFF_DIR" && env "${envs[@]}" \
       "$PY" ../sen12mscrts/eval_sen12mscrts.py --repo "$REPO" --root2 "$TEST_ROOT" \
-      --region "$REGION" --cloud_masks "$CLOUD_MASKS" --model my_adapter:predict \
+      --region "$REGION" --cloud_masks "$CLOUD_MASKS" --batch_size "$EVAL_BATCH" --model my_adapter:predict \
       ${EVAL_MAX_SAMPLES:+--max_samples "$EVAL_MAX_SAMPLES"} --out "$2") 2>&1 | tee -a "$LOG_DIR/eval.log"
 }
 

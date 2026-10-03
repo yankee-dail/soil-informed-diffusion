@@ -28,6 +28,47 @@ except ImportError:
     TerrainCache = None
 
 
+class EMA:
+    """Exponential moving average of the weights, used for sampling."""
+
+    def __init__(self, module, decay):
+        self.decay = decay
+        self.shadow = {k: v.detach().clone().float() for k, v in module.state_dict().items()}
+
+    def update(self, module):
+        for k, v in module.state_dict().items():
+            if v.dtype.is_floating_point:
+                self.shadow[k].mul_(self.decay).add_(v.detach().float(), alpha=1 - self.decay)
+            else:
+                self.shadow[k] = v.detach().clone()
+
+    def state_dict(self):
+        return self.shadow
+
+    def load_state_dict(self, sd):
+        self.shadow = {k: v.clone() for k, v in sd.items()}
+
+
+@torch.no_grad()
+def validation_loss(net, diffusion, loader, terrain_cache, stats, device, seed=1234):
+    """Epsilon MSE on held-out patches with a fixed noise draw, so epochs are comparable."""
+    net.eval()
+    g = torch.Generator(device="cpu").manual_seed(seed)
+    total, n = 0.0, 0
+    for batch in loader:
+        x0, cond = build_conditioning(batch, terrain_cache, stats)
+        x0, cond = x0.to(device), cond.to(device)
+        b = x0.shape[0]
+        for t_val in (100, 400, 800):
+            t = torch.full((b,), t_val, device=device, dtype=torch.long)
+            noise = torch.randn(x0.shape, generator=g).to(device)
+            xt, _ = diffusion.q_sample(x0, t, noise=noise)
+            total += torch.nn.functional.mse_loss(net(xt, cond, t), noise).item()
+            n += 1
+    net.train()
+    return total / n if n else None
+
+
 def random_crop(x0, cond, size):
     """Crop x0 and cond to size x size at the same random offset."""
     H, W = x0.shape[-2:]
@@ -50,13 +91,14 @@ def augment(x0, cond):
     return x0.contiguous(), cond.contiguous()
 
 
-def build_dataset(a):
+def build_dataset(a, split="train"):
     if a.dry_run:
         from mock_dataset import MockSEN12MSCRTS
-        return MockSEN12MSCRTS(n=32, T=a.input_t, H=a.patch or 128, W=a.patch or 128)
+        return MockSEN12MSCRTS(n=8 if split == "val" else 32, T=a.input_t,
+                               H=a.patch or 128, W=a.patch or 128)
     from repo_loader import load_sen12mscrts
     SEN12MSCRTS = load_sen12mscrts(a.repo)
-    return SEN12MSCRTS(os.path.expanduser(a.root), split="train", region=a.region,
+    return SEN12MSCRTS(os.path.expanduser(a.root), split=split, region=a.region,
                         sample_type="cloudy_cloudfree", n_input_samples=a.input_t, sampler="fixed",
                         cloud_masks=a.cloud_masks)
 
@@ -84,6 +126,9 @@ def main():
     ap.add_argument("--resume", default=None)
     ap.add_argument("--dry_run", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--ema", type=float, default=0.999, help="EMA decay for the sampling weights (0 disables)")
+    ap.add_argument("--val_batches", type=int, default=16, help="held-out batches scored each epoch (0 disables)")
+    ap.add_argument("--patience", type=int, default=0, help="stop after N epochs without a better validation loss")
     ap.add_argument("--augment", type=int, default=1, help="random flips/rotations (0 to disable)")
     ap.add_argument("--snapshot_every", type=int, default=0, help="also keep a copy every N epochs")
     ap.add_argument("--stats_cache", default=os.path.join(HERE, "band_stats.pt"),
@@ -101,6 +146,24 @@ def main():
 
     ds = build_dataset(a)
     dl = DataLoader(ds, batch_size=a.batch_size, shuffle=True, num_workers=0 if a.dry_run else a.num_workers, drop_last=True)
+
+    val_dl = None
+    if a.val_batches:
+        try:
+            vds = build_dataset(a, split="val")
+            if len(vds) == 0:
+                print("validation split is empty: its ROIs are not on disk, so training will "
+                      "run without validation and without best.pt. The val ROIs of this region "
+                      "are listed in UnCRtainTS/data/dataLoader.py; fetch one with "
+                      "scripts/download.sh.", flush=True)
+            else:
+                span = torch.linspace(0, len(vds) - 1, steps=min(a.val_batches * a.batch_size, len(vds)))
+                vds = torch.utils.data.Subset(vds, sorted({int(i) for i in span}))
+                val_dl = DataLoader(vds, batch_size=a.batch_size, shuffle=False,
+                                    num_workers=0 if a.dry_run else a.num_workers)
+                print(f"validation: {len(vds)} patches")
+        except Exception as exc:
+            print(f"validation split unavailable ({exc}); training without it", flush=True)
 
     terrain_cache = TerrainCache(a.terrain_cache) if (a.terrain_cache and TerrainCache is not None) else None
 
@@ -127,11 +190,16 @@ def main():
     net = UNet(cond_ch=cch, base=a.base_ch).to(device)
     diffusion = GaussianDiffusion(T=a.diffusion_steps, device=device)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr)
+    ema = EMA(net, a.ema) if a.ema > 0 else None
 
     start_epoch, gstep = 0, 0
+    best_val, since_best = float("inf"), 0
     if a.resume and os.path.exists(a.resume):
         ck = torch.load(a.resume, map_location=device)
         net.load_state_dict(ck["net"]); opt.load_state_dict(ck["opt"])
+        if ema is not None and ck.get("ema"):
+            ema.load_state_dict(ck["ema"])
+        best_val = ck.get("best_val", float("inf"))
         start_epoch, gstep = ck["epoch"], ck["gstep"]
         print(f"resumed from {a.resume} at epoch {start_epoch}")
 
@@ -153,6 +221,8 @@ def main():
             opt.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
+            if ema is not None:
+                ema.update(net)
             running += loss.item(); n += 1; gstep += 1
             bar.set_postfix(loss=f"{loss.item():.4f}", avg=f"{running/n:.4f}", refresh=False)
 
@@ -167,7 +237,12 @@ def main():
             if a.max_steps and gstep >= a.max_steps:
                 break
         bar.close()
-        print(f"epoch {epoch+1}/{a.epochs}  loss={running/max(n,1):.4f}  ({time.time()-t0:.0f}s elapsed)", flush=True)
+        val = validation_loss(net, diffusion, val_dl, terrain_cache, stats, device) if val_dl else None
+        msg = f"epoch {epoch+1}/{a.epochs}  loss={running/max(n,1):.4f}"
+        if val is not None:
+            gap = val / max(running / max(n, 1), 1e-9)
+            msg += f"  val={val:.4f}  val/train={gap:.1f}x"
+        print(msg + f"  ({time.time()-t0:.0f}s elapsed)", flush=True)
         ck_path = os.path.join(a.out, "last.pt")
         if a.snapshot_every and (epoch + 1) % a.snapshot_every == 0:
             import shutil
@@ -176,10 +251,24 @@ def main():
         torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "gstep": gstep,
                     "cond_ch": cch, "base_ch": a.base_ch, "diffusion_steps": a.diffusion_steps,
                     "input_t": a.input_t, "band_stats": stats, "train_crop": a.patch,
-                    "train_terrain": terrain_cache is not None, "seed": a.seed}, ck_path)
+                    "train_terrain": terrain_cache is not None, "seed": a.seed,
+                    "ema": ema.state_dict() if ema is not None else None,
+                    "val": val, "best_val": best_val}, ck_path)
+        if val is not None:
+            if val < best_val:
+                best_val, since_best = val, 0
+                import shutil
+                shutil.copyfile(ck_path, os.path.join(a.out, "best.pt"))
+                print(f"  new best validation loss {val:.4f}", flush=True)
+            else:
+                since_best += 1
+                if a.patience and since_best >= a.patience:
+                    print(f"stopping: {since_best} epochs without improvement", flush=True)
+                    break
         if a.max_steps and gstep >= a.max_steps:
             break
-    print("done. checkpoint:", os.path.join(a.out, "last.pt"))
+    tail = f", best.pt (val {best_val:.4f})" if best_val < float("inf") else ""
+    print("done. checkpoint:", os.path.join(a.out, "last.pt") + tail)
 
 
 if __name__ == "__main__":
