@@ -1,13 +1,13 @@
 | Method | RMSE | PSNR, dB | SSIM | SAM, deg |
 |---|---|---|---|---|
-| least_cloudy | 0.079 | â€” | 0.815 | 12.204 |
+| least_cloudy | 0.079 | — | 0.815 | 12.204 |
 | DSen2-CR | 0.060 | 26.04 | 0.810 | 12.147 |
 | STGAN | 0.057 | 25.42 | 0.818 | 12.548 |
 | CR-TS Net | 0.051 | 26.68 | 0.836 | 10.657 |
 | U-TAE | 0.051 | 27.05 | 0.849 | 11.649 |
 | UnCRtainTS | 0.051 | 27.84 | 0.866 | 10.160 |
-| least_cloudy (ours, n=300) | 0.067 | 39.87 | 0.784 | 13.352 |
-| my_adapter:predict (ours, n=300) | 0.115 | 18.92 | 0.215 | 31.794 |
-| my_adapter:predict (ours, n=300) | 0.116 | 18.82 | 0.188 | 33.602 |
+| least_cloudy (ours, n=508) | 0.041 | 52.79 | 0.895 | 5.763 |
+| my_adapter:predict (ours, n=508) | 0.045 | 27.76 | 0.886 | 7.093 |
+| my_adapter:predict (ours, n=508) | 0.050 | 26.87 | 0.869 | 7.159 |
 
 REPRODUCTION CHECK (least_cloudy vs published): DEVIATES in RMSE, SSIM, SAM

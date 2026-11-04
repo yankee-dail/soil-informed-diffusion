@@ -1,11 +1,8 @@
-"""Elevation, slope and a TWI proxy from SRTM, cached per patch.
-
-    python terrain.py --data_root /data/SEN12MSCRTS --cache terrain_cache/
-
-"""
+"""Elevation, slope and a TWI proxy from SRTM, cached per patch."""
 from __future__ import annotations
 
 import argparse, glob, gzip, hashlib, os, re, shutil, urllib.error, urllib.request
+from collections import OrderedDict
 import numpy as np
 
 
@@ -14,7 +11,6 @@ def _tile_key(path: str) -> str:
 
 
 def _patch_key(path: str) -> str:
-    """Cache key for the ground patch behind an S2 file (ROI + patch number)."""
     m = re.search(r"(ROIs\d+)_(\d+)_ImgNo_\d+_[\d-]+_patch_(\d+)", os.path.basename(path))
     return f"{m.group(1)}_{m.group(2)}_patch{m.group(3)}" if m else _tile_key(path)
 
@@ -23,7 +19,6 @@ SRTM_URL = "https://elevation-tiles-prod.s3.amazonaws.com/skadi"
 
 
 def srtm_tile(lat_i, lon_i, cache_dir):
-    """One 1x1 degree SRTM1 tile as (n, n) float32, or None over ocean."""
     ns, ew = ("N" if lat_i >= 0 else "S"), ("E" if lon_i >= 0 else "W")
     name = f"{ns}{abs(lat_i):02d}{ew}{abs(lon_i):03d}"
     dest = os.path.join(cache_dir, f"{name}.hgt.gz")
@@ -47,7 +42,6 @@ def srtm_tile(lat_i, lon_i, cache_dir):
 
 
 def srtm_mosaic(bounds_latlon, cache_dir):
-    """Stitch the SRTM tiles covering bounds_latlon into one array plus its transform."""
     from rasterio.transform import Affine
 
     lo, la, hi, ha = bounds_latlon
@@ -76,10 +70,9 @@ def srtm_mosaic(bounds_latlon, cache_dir):
 
 
 def dem_covariates_for_bounds(bounds_latlon, out_size, cache_dir, key, buffer_deg=0.01):
-    """bounds_latlon: (lon_min, lat_min, lon_max, lat_max). Returns (3, H, W) array
-    [elevation_m, slope_m_per_m, twi] resampled to out_size=(H, W), or None on failure."""
     from rasterio.warp import reproject, Resampling
     from rasterio.transform import from_bounds
+    from scipy.ndimage import gaussian_filter
 
     lo, la, hi, ha = bounds_latlon
     dem, src_transform = srtm_mosaic((lo - buffer_deg, la - buffer_deg,
@@ -90,54 +83,70 @@ def dem_covariates_for_bounds(bounds_latlon, out_size, cache_dir, key, buffer_de
     dem[dem < -1000] = np.nan
     if np.isnan(dem).all():
         return None
-    dem = np.where(np.isnan(dem), np.nanmean(dem), dem)
-
+    mean_val = float(np.nanmean(dem))
+    dem = np.where(np.isnan(dem), mean_val, dem)
 
     H, W = out_size
     dst_transform = from_bounds(*bounds_latlon, W, H)
     dst = np.zeros((H, W), dtype="float32")
-    reproject(dem, dst, src_transform=src_transform, src_crs=src_crs,
-              dst_transform=dst_transform, dst_crs="EPSG:4326", resampling=Resampling.bilinear)
+    reproject(
+        dem,
+        dst,
+        src_transform=src_transform,
+        src_crs=src_crs,
+        dst_transform=dst_transform,
+        dst_crs="EPSG:4326",
+        resampling=Resampling.bilinear,
+    )
 
+    if np.isnan(dst).any():
+        dst = np.nan_to_num(dst, nan=mean_val)
 
     lat_mid = 0.5 * (bounds_latlon[1] + bounds_latlon[3])
     m_per_deg_lat = 111320.0
-    m_per_deg_lon = 111320.0 * np.cos(np.deg2rad(lat_mid))
-    px_h = (bounds_latlon[3] - bounds_latlon[1]) / H * m_per_deg_lat
-    px_w = (bounds_latlon[2] - bounds_latlon[0]) / W * m_per_deg_lon
+    m_per_deg_lon = max(111320.0 * float(np.cos(np.deg2rad(lat_mid))), 1.0)
+    px_h = abs(bounds_latlon[3] - bounds_latlon[1]) / H * m_per_deg_lat
+    px_w = abs(bounds_latlon[2] - bounds_latlon[0]) / W * m_per_deg_lon
     gy, gx = np.gradient(dst, max(px_h, 1e-6), max(px_w, 1e-6))
     slope = np.sqrt(gx ** 2 + gy ** 2)
 
-
-    from scipy.ndimage import gaussian_filter
     curvature = gaussian_filter(dst, 2) - dst
     twi = np.log1p(np.maximum(curvature, 0) + 1.0) - np.log1p(slope + 1e-3)
 
-    return np.stack([dst, slope, twi], axis=0).astype("float32")
+    cov = np.stack([dst, slope, twi], axis=0).astype("float32")
+    if not np.isfinite(cov).all():
+        cov = np.nan_to_num(cov, nan=0.0, posinf=0.0, neginf=0.0)
+    return cov
 
 
 class TerrainCache:
-    """Loads/derives (3, H, W) terrain covariates for a batch, keyed by the dataset's own
-    'coord' field (WGS84 bounds per the authors' loader once reprojected; see precompute()).
-    If a tile isn't cached, returns None (caller should zero-fill and mask the channels off)."""
-
-    def __init__(self, cache_dir):
+    def __init__(self, cache_dir, max_mem_items: int = 512):
         self.cache_dir = cache_dir
-        self.mem = {}
+        self.max_mem_items = max_mem_items
+        self.mem: OrderedDict[str, np.ndarray] = OrderedDict()
+
+    def _remember(self, key: str, arr: np.ndarray):
+        if key in self.mem:
+            self.mem.move_to_end(key)
+        self.mem[key] = arr
+        if len(self.mem) > self.max_mem_items:
+            self.mem.popitem(last=False)
 
     def get(self, key):
         if key in self.mem:
+            self.mem.move_to_end(key)
             return self.mem[key]
         p = os.path.join(self.cache_dir, f"{key}_cov.npy")
         if os.path.exists(p):
             arr = np.load(p)
-            self.mem[key] = arr
+            self._remember(key, arr)
             return arr
         return None
 
     def put(self, key, arr):
+        os.makedirs(self.cache_dir, exist_ok=True)
         np.save(os.path.join(self.cache_dir, f"{key}_cov.npy"), arr)
-        self.mem[key] = arr
+        self._remember(key, arr)
 
 
 def bounds_to_latlon(bounds, crs):
@@ -148,9 +157,7 @@ def bounds_to_latlon(bounds, crs):
     return (min(lo, hi), min(la, ha), max(lo, hi), max(la, ha))
 
 
-def precompute(data_root, cache_dir, patch_hw=(128, 128), limit=None):
-    """Scan every S2 GeoTIFF under data_root, fetch/derive terrain covariates for its bounds,
-    cache as <sha1(path)>_cov.npy. Safe to re-run (skips files already cached)."""
+def precompute(data_root, cache_dir, patch_hw=(256, 256), limit=None, force=False):
     import rasterio
     os.makedirs(cache_dir, exist_ok=True)
     paths = sorted(glob.glob(os.path.join(data_root, "**", "*.tif"), recursive=True))
@@ -163,11 +170,12 @@ def precompute(data_root, cache_dir, patch_hw=(128, 128), limit=None):
     if limit:
         paths = paths[:limit]
     print(f"{n_all} S2 tiles under {data_root} -> {len(uniq)} distinct patches"
-          f"{f', processing {len(paths)}' if limit else ''}")
+          f"{f', processing {len(paths)}' if limit else ''} at {patch_hw[0]}x{patch_hw[1]}")
     n_ok = n_skip = n_fail = 0
     for i, p in enumerate(paths):
         key = _patch_key(p)
-        if os.path.exists(os.path.join(cache_dir, f"{key}_cov.npy")):
+        out_file = os.path.join(cache_dir, f"{key}_cov.npy")
+        if not force and os.path.exists(out_file):
             n_skip += 1
             continue
         try:
@@ -178,7 +186,7 @@ def precompute(data_root, cache_dir, patch_hw=(128, 128), limit=None):
             if cov is None:
                 n_fail += 1
                 continue
-            np.save(os.path.join(cache_dir, f"{key}_cov.npy"), cov)
+            np.save(out_file, cov)
             n_ok += 1
         except Exception as e:
             print(f"  [warn] {p}: {e}")
@@ -192,8 +200,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--data_root", required=True)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--patch_h", type=int, default=128)
-    ap.add_argument("--patch_w", type=int, default=128)
+    ap.add_argument("--patch_h", type=int, default=256)
+    ap.add_argument("--patch_w", type=int, default=256)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--force", action="store_true", help="overwrite existing cached .npy files")
     a = ap.parse_args()
-    precompute(a.data_root, a.cache, (a.patch_h, a.patch_w), a.limit)
+    precompute(a.data_root, a.cache, (a.patch_h, a.patch_w), a.limit, force=a.force)

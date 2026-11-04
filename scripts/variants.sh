@@ -3,7 +3,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/variants.sh [base|v2 ...]
+Usage: scripts/variants.sh [base|v2|v3|reg|regb ...]
 
 Trains and evaluates each variant end to end, one after another. Nothing is shared
 between them: separate run directories, separate band statistics and separate result
@@ -11,6 +11,8 @@ files, so one cannot influence the other.
 
   base   target as published, uniform loss weighting
   v2     residual target (difference from the least cloudy input), min-SNR weighting
+  v3     v2 with v-prediction (the model must estimate the clear image even at high noise)
+  reg    the same UNet as a one-pass L1 regression on the residual target (no diffusion)
 
 With no argument it runs both. Settings such as EPOCHS or BATCH_SIZE apply to each.
 
@@ -22,7 +24,7 @@ USAGE
 
 LIST="${*:-base v2}"
 for v in $LIST; do
-  case "$v" in base|v2) ;; *) fail "Unknown variant '$v' (expected base or v2)" ;; esac
+  case "$v" in base|v2|v3|reg|regb) ;; *) fail "Unknown variant '$v' (expected base, v2, v3, reg or regb)" ;; esac
 done
 
 for v in $LIST; do

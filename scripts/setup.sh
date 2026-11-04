@@ -4,7 +4,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 REPO_DIR="${REPO:-$HOME/UnCRtainTS}"
 
 say "Python environment"
-[[ -x "$PY" ]] || python3 -m venv "$ROOT/.venv"
+[[ -x "$PY" ]] || python -m venv "$ROOT/.venv"
 "$PY" -m pip install -q --upgrade pip
 "$PY" -m pip install -q -r "$ROOT/diffusion/requirements.txt" "numpy<2"
 

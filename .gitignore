@@ -8,3 +8,5 @@ diffusion/terrain_cache/
 diffusion/band_stats.pt
 logs/
 results_broken/
+patch_cache/
+diffusion/band_stats_*.pt

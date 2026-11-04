@@ -29,19 +29,30 @@ SEED="${SEED:-0}"
 SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-0}"
 EMA="${EMA:-0.999}"
 VARIANT="${VARIANT:-base}"
+# base: absolute target, eps; v2: residual target, eps, min-SNR; v3: v2 with v-prediction;
+# reg: the same UNet as a one-pass L1 regression on the residual (baseline, no diffusion)
 case "$VARIANT" in
-  base) TARGET_MODE="${TARGET_MODE:-absolute}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}" ;;
-  v2)   TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-min_snr}" ;;
+  base) TARGET_MODE="${TARGET_MODE:-absolute}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; PRED="${PRED:-eps}" ;;
+  v2)   TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-min_snr}"; PRED="${PRED:-eps}" ;;
+  v3)   TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-min_snr}"; PRED="${PRED:-v}" ;;
+  reg)  TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}" ;;
+  regb) TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}"; BLEND="${BLEND:-1}" ;;
   *)    TARGET_MODE="${TARGET_MODE:-absolute}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}" ;;
 esac
+OBJECTIVE="${OBJECTIVE:-diffusion}"
+PRED="${PRED:-v}"
+BLEND="${BLEND:-0}"            # 1: cloud masks as input, keep the least cloudy frame's clear pixels
+MASK_DILATE="${MASK_DILATE:-2}"
+VAL_EVERY="${VAL_EVERY:-5}"
 STATS_CACHE="${STATS_CACHE:-$DIFF_DIR/band_stats_${VARIANT}.pt}"
 VAL_BATCHES="${VAL_BATCHES:-16}"
 PATIENCE="${PATIENCE:-0}"
 LOG_EVERY="${LOG_EVERY:-20}"
 EVAL_STEPS="${EVAL_STEPS:-50}"
-EVAL_BATCH="${EVAL_BATCH:-1}"
+EVAL_BATCH="${EVAL_BATCH:-8}"
 EVAL_SAMPLES="${EVAL_SAMPLES:-1}"
-EVAL_CKPT="${EVAL_CKPT:-last.pt}"
+EVAL_CKPT="${EVAL_CKPT:-best.pt}"
+CACHE_DIR="${CACHE_DIR-$ROOT_DIR/patch_cache}"
 EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-}"
 
 RUN_TERRAIN="$DIFF_DIR/runs/${VARIANT}_terrain"
@@ -75,8 +86,14 @@ train() {
       --num_workers "$NUM_WORKERS" --cloud_masks "$CLOUD_MASKS" --log_every "$LOG_EVERY" \
       --augment "$AUGMENT" --seed "$SEED" --snapshot_every "$SNAPSHOT_EVERY" \
       --ema "$EMA" --val_batches "$VAL_BATCHES" --patience "$PATIENCE" \
-      --target "$TARGET_MODE" --loss_weight "$LOSS_WEIGHT" --stats_cache "$STATS_CACHE" --out "$out" ${targs[@]+"${targs[@]}"} \
+      --target "$TARGET_MODE" --loss_weight "$LOSS_WEIGHT" --objective "$OBJECTIVE" --pred "$PRED" --blend "$BLEND" --mask_dilate "$MASK_DILATE" --val_every "$VAL_EVERY" --stats_cache "$STATS_CACHE" ${CACHE_DIR:+--cache_dir "$CACHE_DIR"} --out "$out" ${targs[@]+"${targs[@]}"} \
       ${resume[@]+"${resume[@]}"} "$@") 2>&1 | tee -a "$LOG_DIR/$(basename "$out").log"
+}
+
+ckpt_for() {
+  # best.pt only exists when training had a validation split
+  if [[ -f "$1/$EVAL_CKPT" ]]; then echo "$1/$EVAL_CKPT"
+  elif [[ -f "$1/last.pt" ]]; then echo "$1/last.pt"; fi
 }
 
 evaluate() {
@@ -176,14 +193,14 @@ if has eval; then
       --model least_cloudy --out "$RESULTS/least_cloudy.json") 2>&1 | tee -a "$LOG_DIR/eval.log"
 
   jsons=("$RESULTS/least_cloudy.json")
-  if [[ -f "$RUN_TERRAIN/$EVAL_CKPT" ]]; then
-    log "eval: diffusion WITH terrain"
-    evaluate "$RUN_TERRAIN/$EVAL_CKPT" "$RESULTS/${VARIANT}_terrain.json" "$TERRAIN_CACHE"
+  if [[ -n "$(ckpt_for "$RUN_TERRAIN")" ]]; then
+    log "eval: diffusion WITH terrain ($(ckpt_for "$RUN_TERRAIN"))"
+    evaluate "$(ckpt_for "$RUN_TERRAIN")" "$RESULTS/${VARIANT}_terrain.json" "$TERRAIN_CACHE"
     jsons+=("$RESULTS/${VARIANT}_terrain.json")
   fi
-  if [[ -f "$RUN_NOTERRAIN/$EVAL_CKPT" ]]; then
-    log "eval: diffusion WITHOUT terrain (ablation)"
-    evaluate "$RUN_NOTERRAIN/$EVAL_CKPT" "$RESULTS/${VARIANT}_noterrain.json" ""
+  if [[ -n "$(ckpt_for "$RUN_NOTERRAIN")" ]]; then
+    log "eval: diffusion WITHOUT terrain (ablation, $(ckpt_for "$RUN_NOTERRAIN"))"
+    evaluate "$(ckpt_for "$RUN_NOTERRAIN")" "$RESULTS/${VARIANT}_noterrain.json" ""
     jsons+=("$RESULTS/${VARIANT}_noterrain.json")
   fi
 
