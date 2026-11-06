@@ -2,31 +2,19 @@ n=810 patches; per-patch RMSE averaged (PSNR from per-patch RMSE, as metrics.py)
 
 least_cloudy within RMSE 0.005 of the target: 94 patches (12%); exactly equal (< 1e-4): 94
 least cloudy frame fully clear by its mask: 2 patches
-blend mask d0: 10.6% of pixels on average
 blend mask d2: 17.5% of pixels on average
-blend mask d4: 24.2% of pixels on average
-blend mask d8: 36.4% of pixels on average
 
                                      all           cov=0       0.00-0.05       0.05-0.20       0.20-0.50       0.50-1.00
 n                                    810               2             293             399             113               3
 least_cloudy                0.0703/ 48.0    0.0161/134.9    0.0545/ 66.5    0.0681/ 42.3    0.1155/ 19.6    0.2226/ 13.1
 lc_clear                    0.0694/ 48.2    0.0161/134.9    0.0543/ 66.6    0.0668/ 42.5    0.1142/ 19.8    0.2222/ 13.1
 lc_cloudy                   0.0743/ 47.5               -    0.0606/ 65.9    0.0734/ 41.9    0.1092/ 20.6    0.2206/ 13.2
-oracle_d0                   0.0643/ 48.7    0.0161/134.9    0.0535/ 66.7    0.0625/ 43.0    0.0972/ 21.2    0.1474/ 16.7
 oracle_d2                   0.0616/ 49.0    0.0161/134.9    0.0523/ 66.8    0.0594/ 43.5    0.0922/ 21.7    0.1308/ 17.7
-oracle_d4                   0.0590/ 49.4    0.0161/134.9    0.0510/ 67.0    0.0566/ 43.9    0.0875/ 22.3    0.1132/ 19.0
-oracle_d8                   0.0538/ 50.2    0.0161/134.9    0.0479/ 67.4    0.0511/ 44.8    0.0782/ 23.4    0.0815/ 22.1
 regb_terrain_america-africa-asiaEast    0.0682/ 24.0    0.0499/ 26.1    0.0736/ 23.5    0.0640/ 24.5    0.0680/ 23.8    0.1068/ 19.4
 regb_terrain_america-africa-asiaEast_cloudy    0.0622/ 24.8               -    0.0669/ 24.2    0.0597/ 25.2    0.0578/ 25.4    0.1086/ 19.5
-regb_terrain_america-africa-asiaEast_d0    0.0680/ 25.7    0.0161/134.9    0.0557/ 28.0    0.0668/ 25.0    0.1028/ 20.6    0.1695/ 15.5
 regb_terrain_america-africa-asiaEast_d2    0.0678/ 25.4    0.0161/134.9    0.0564/ 27.3    0.0665/ 24.8    0.1000/ 20.8    0.1581/ 16.1
-regb_terrain_america-africa-asiaEast_d4    0.0678/ 25.2    0.0161/134.9    0.0575/ 26.9    0.0666/ 24.7    0.0976/ 21.0    0.1464/ 16.7
-regb_terrain_america-africa-asiaEast_d8    0.0683/ 24.8    0.0161/134.9    0.0599/ 26.1    0.0672/ 24.4    0.0934/ 21.3    0.1288/ 17.8
-mixb_terrain_america-africa-asiaEast    0.0672/ 24.1    0.0462/ 26.7    0.0714/ 23.7    0.0636/ 24.5    0.0689/ 23.7    0.0988/ 20.1
-mixb_terrain_america-africa-asiaEast_cloudy    0.0619/ 24.9               -    0.0659/ 24.3    0.0593/ 25.3    0.0594/ 25.2    0.0991/ 20.2
-mixb_terrain_america-africa-asiaEast_d0    0.0681/ 25.7    0.0161/134.9    0.0556/ 28.0    0.0668/ 25.0    0.1031/ 20.5    0.1659/ 15.7
-mixb_terrain_america-africa-asiaEast_d2    0.0677/ 25.4    0.0161/134.9    0.0563/ 27.3    0.0664/ 24.8    0.1004/ 20.8    0.1540/ 16.3
-mixb_terrain_america-africa-asiaEast_d4    0.0677/ 25.2    0.0161/134.9    0.0572/ 26.9    0.0665/ 24.7    0.0980/ 20.9    0.1418/ 17.0
-mixb_terrain_america-africa-asiaEast_d8    0.0680/ 24.9    0.0161/134.9    0.0593/ 26.2    0.0669/ 24.4    0.0938/ 21.3    0.1230/ 18.2
+regbs_terrain_america-africa-asiaEast    0.0638/ 25.1    0.0294/ 30.7    0.0626/ 25.8    0.0611/ 25.2    0.0759/ 22.8    0.1137/ 18.9
+regbs_terrain_america-africa-asiaEast_cloudy    0.0599/ 25.2               -    0.0630/ 24.8    0.0587/ 25.4    0.0555/ 25.6    0.0940/ 20.6
+regbs_terrain_america-africa-asiaEast_d2    0.0673/ 25.6    0.0161/134.9    0.0559/ 27.6    0.0662/ 24.9    0.0993/ 20.9    0.1513/ 16.4
 
 cells: mean RMSE / mean PSNR; columns: coverage of the least cloudy frame by its mask

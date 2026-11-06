@@ -1,26 +1,26 @@
 | Method | RMSE | PSNR, dB | SSIM | SAM, deg |
 |---|---|---|---|---|
-| least_cloudy | 0.079 | — | 0.815 | 12.204 |
+| least_cloudy | 0.079 | â€” | 0.815 | 12.204 |
 | DSen2-CR | 0.060 | 26.04 | 0.810 | 12.147 |
 | STGAN | 0.057 | 25.42 | 0.818 | 12.548 |
 | CR-TS Net | 0.051 | 26.68 | 0.836 | 10.657 |
 | U-TAE | 0.051 | 27.05 | 0.849 | 11.649 |
 | UnCRtainTS | 0.051 | 27.84 | 0.866 | 10.160 |
 | least_cloudy_america-africa-asiaEast (ours, n=1826) | 0.062 | 47.66 | 0.841 | 10.129 |
-| regb_terrain_america-africa-asiaEast (ours, n=1826) | 0.060 | 43.17 | 0.835 | 9.859 |
+| regbs_terrain_america-africa-asiaEast (ours, n=1826) | 0.060 | 25.86 | 0.837 | 10.040 |
 
 Without the 195 patches whose target is one of the input frames (least_cloudy is exact there):
 
 | Method | n | RMSE | PSNR, dB | SSIM | SAM, deg |
 |---|---|---|---|---|---|
 | least_cloudy_america-africa-asiaEast | 1631 | 0.070 | 24.66 | 0.822 | 11.339 |
-| regb_terrain_america-africa-asiaEast | 1631 | 0.067 | 24.65 | 0.816 | 11.002 |
+| regbs_terrain_america-africa-asiaEast | 1631 | 0.065 | 24.66 | 0.820 | 10.757 |
 
 RMSE per test region:
 
 | Method | america | africa | asiaEast |
 |---|---|---|---|
 | least_cloudy_america-africa-asiaEast | 0.041 | 0.070 | 0.070 |
-| regb_terrain_america-africa-asiaEast | 0.040 | 0.071 | 0.067 |
+| regbs_terrain_america-africa-asiaEast | 0.042 | 0.073 | 0.064 |
 
 REPRODUCTION CHECK (least_cloudy vs published): DEVIATES in RMSE, SSIM, SAM

@@ -225,18 +225,75 @@ def augment(x0, cond):
     return x0.contiguous(), cond.contiguous()
 
 
+SHIFT_HEADS = 13        # output channels of the global-correction head: one offset per band
+
+
+def shift_output(raw, cond):
+    """Global radiometric correction (low-cloud fix). raw (B, 13+13, H, W): the 13-band estimate
+    used under the clouds, then a head whose spatial mean is one offset per band for the whole
+    patch. Returns the standardised residual of the full output: the estimate under the blend mask,
+    the reference frame shifted by the offset elsewhere. The clear pixels, which plain blending
+    copies unchanged, are corrected too."""
+    mask = cond_blend_mask(cond)
+    off = raw[:, 13:13 + SHIFT_HEADS].float().mean(dim=(2, 3), keepdim=True)
+    return mask * raw[:, :13].float() + (1 - mask) * off
+
+
+def fake_cloud_flags(batch, p=0.5, max_cover=0.2):
+    """Training augmentation against cloud-mask false positives: with probability p per sample, mark
+    random smooth blobs of the least cloudy frame as cloudy (up to max_cover of the patch). The target
+    there is not cloud, so the model learns that a flag over a pixel that looks clear means: keep it.
+    Edits batch["input"]["masks"] in place; coverage, and so the choice of reference frame, is kept."""
+    masks = batch["input"].get("masks")
+    if not p or masks is None or len(masks) == 0:
+        return batch
+    m = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in masks], dim=1)   # (B, T, H, W)
+    B, T, H, W = m.shape
+    pick = torch.rand(B) < p
+    if not pick.any():
+        return batch
+    r = reference_index(batch)
+    noise = torch.nn.functional.interpolate(torch.rand(B, 1, 8, 8), size=(H, W), mode="bilinear",
+                                            align_corners=False)[:, 0]
+    cover = torch.rand(B) * max_cover
+    thr = torch.quantile(noise.reshape(B, -1), (1 - cover).clamp(0, 1), dim=1).diagonal()
+    blob = (noise > thr[:, None, None]).float() * pick[:, None, None].float()
+    ar = torch.arange(B)
+    m[ar, r] = torch.maximum(m[ar, r], blob)
+    batch["input"]["masks"] = [m[:, t] for t in range(T)]
+    return batch
+
+
+def grad_loss(out, x0, mask, stats):
+    """L1 between spatial gradients of the blended output and of the target, on the cloudy area:
+    counters the smoothing an L1 regression produces under clouds (lower SSIM). In standardised
+    residual units; outside the mask the blended residual is the reference frame's (0 reflectance)."""
+    z0 = (-stats[0] / stats[1]).to(out.device)[None, :, None, None]
+    b = mask * out.float() + (1 - mask) * z0
+    # only pixel pairs that are both under the mask: across the mask edge the blended output is the
+    # reference frame by construction, so no prediction could match the target's gradient there
+    wx = mask[..., :, 1:] * mask[..., :, :-1]
+    wy = mask[..., 1:, :] * mask[..., :-1, :]
+    dx = ((b[..., :, 1:] - b[..., :, :-1]) - (x0[..., :, 1:] - x0[..., :, :-1])).abs() * wx
+    dy = ((b[..., 1:, :] - b[..., :-1, :]) - (x0[..., 1:, :] - x0[..., :-1, :])).abs() * wy
+    return dx.mean() + dy.mean()
+
+
 class Prepare:
     """DataLoader collate_fn: samples -> (x0, cond), so conditioning, crops and augmentation run in
     the loader workers instead of the training process."""
 
     def __init__(self, stats, cond_stats=None, residual=False, terrain_cache=None, crop=0, augment=True,
-                 masks=False, mask_dilate=0, mix=False):
+                 masks=False, mask_dilate=0, mix=False, mask_noise=0.0):
         self.stats, self.cond_stats, self.residual = stats, cond_stats, residual
         self.terrain_cache, self.crop, self.augment = terrain_cache, crop, augment
         self.masks, self.mask_dilate, self.mix = masks, mask_dilate, mix
+        self.mask_noise = mask_noise
 
     def __call__(self, samples):
         batch = torch.utils.data.default_collate(samples)
+        if self.masks and self.mask_noise:
+            batch = fake_cloud_flags(batch, self.mask_noise)
         x0, cond = build_conditioning(batch, self.terrain_cache, self.stats, residual=self.residual,
                                       cond_stats=self.cond_stats, masks=self.masks,
                                       mask_dilate=self.mask_dilate, mix=self.mix)

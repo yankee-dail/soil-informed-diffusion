@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "sen12mscrts"))
 from model import UNet
 from gaussian_diffusion import GaussianDiffusion
 from data import (Prepare, build_conditioning, cond_blend_mask, cond_channels, band_stats, reference_frame,
-                  mix_output, MIX_HEADS)
+                  mix_output, MIX_HEADS, grad_loss, shift_output, SHIFT_HEADS)
 from inference import predict_x0, to_reflectance
 from patch_cache import CachedDataset, cached, find_cache, _finish
 try:
@@ -67,9 +67,10 @@ def validate(net, diffusion, loader, terrain_cache, stats, cond_stats, residual,
         cond = cond.to(device, non_blocking=True)
         mask = cond_blend_mask(cond) if a.blend else None
         b = x0.shape[0]
+        loss_mask = None if a.shift else mask
         if a.objective == "regression":
-            out = predict_x0(net, diffusion, cond, objective="regression", mix=bool(a.mix))
-            losses.append(regression_loss(out, x0, mask).item())
+            out = predict_x0(net, diffusion, cond, objective="regression", mix=bool(a.mix), shift=bool(a.shift))
+            losses.append(regression_loss(out, x0, loss_mask).item())
         else:
             for t_val in (100, 400, 800):
                 t = torch.full((b,), t_val, device=device, dtype=torch.long)
@@ -81,8 +82,8 @@ def validate(net, diffusion, loader, terrain_cache, stats, cond_stats, residual,
                 losses.append(torch.nn.functional.mse_loss(out.float(), target.float()).item())
         if a.val_sample_batches <= 0 or bi < a.val_sample_batches:
             x0_hat = predict_x0(net, diffusion, cond, objective=a.objective, pred=a.pred,
-                                n_steps=a.val_steps, seed=seed, mix=bool(a.mix))
-            pred = to_reflectance(x0_hat, batch, stats, residual, mask=mask)
+                                n_steps=a.val_steps, seed=seed, mix=bool(a.mix), shift=bool(a.shift))
+            pred = to_reflectance(x0_hat, batch, stats, residual, mask=None if a.shift else mask)
             tgt = torch.as_tensor(batch["target"]["S2"][0], dtype=torch.float32).to(device)
             ref = reference_frame(batch).to(device).clamp(0, 1)
             err += ((pred - tgt) ** 2).mean(dim=(1, 2, 3)).sqrt().tolist()
@@ -92,7 +93,7 @@ def validate(net, diffusion, loader, terrain_cache, stats, cond_stats, residual,
     return mean(losses), mean(err), mean(err_ref)
 
 
-def adapt_to_mix(old, new, old_cond_ch):
+def adapt_to_mix(old, new, old_cond_ch, head_bias=None):
     """Weights of a network without the mixture heads -> the shapes with them. The 14 extra
     conditioning channels sit just before the last one (the blend mask); they and the new heads
     start at zero, with the logit bias favouring the network's own estimate."""
@@ -114,7 +115,8 @@ def adapt_to_mix(old, new, old_cond_ch):
         elif k == "out_conv.bias":
             b = torch.zeros_like(v)
             b[:13] = o
-            b[13:] = torch.tensor([0.0, 0.0, 3.0][:v.shape[0] - 13], dtype=v.dtype, device=v.device)
+            init = head_bias if head_bias is not None else [0.0, 0.0, 3.0]
+            b[13:] = torch.tensor(init[:v.shape[0] - 13], dtype=v.dtype, device=v.device)
             out[k] = b
         else:
             raise RuntimeError(f"cannot adapt {k}: {tuple(o.shape)} -> {tuple(v.shape)}")
@@ -253,6 +255,16 @@ def main():
                     help="1 (needs --blend 1, regression, residual): the network also outputs per-pixel "
                          "weights over copy / temporal composite / its own estimate. Starting from a "
                          "checkpoint without it (--resume --reset_epochs) adapts the weights.")
+    ap.add_argument("--shift", type=int, default=0,
+                    help="1 (needs --blend 1, regression, residual): also predict one offset per band for "
+                         "the whole patch, applied to the clear pixels that blending otherwise copies; "
+                         "the loss then covers every pixel. A checkpoint without it is adapted.")
+    ap.add_argument("--mask_noise", type=float, default=0.0,
+                    help="probability per training sample of adding false cloud flags (blobs up to 20%% "
+                         "of the patch) to the least cloudy frame's mask; teaches the model to keep "
+                         "pixels that are flagged but clear")
+    ap.add_argument("--grad_loss", type=float, default=0.0,
+                    help="weight of an L1 loss on spatial gradients under the clouds (sharper output)")
     ap.add_argument("--mask_dilate", type=int, default=0,
                     help="pixels by which the blend mask grows past the detected clouds")
     ap.add_argument("--loss_weight", default="min_snr", choices=["uniform", "min_snr"])
@@ -294,15 +306,24 @@ def main():
             a.mix = 1
         elif a.mix:
             a.reset_epochs = True      # adapting a checkpoint that has no mixture heads: a new run
+        if ck_preview.get("shift"):
+            a.shift = 1
+        elif a.shift:
+            a.reset_epochs = True      # adapting a checkpoint that has no shift head: a new run
     if a.mix and not (a.blend and a.objective == "regression" and a.target == "residual"):
         raise SystemExit("--mix needs --blend 1, --objective regression and --target residual")
+    if a.shift and not (a.blend and a.objective == "regression" and a.target == "residual"):
+        raise SystemExit("--shift needs --blend 1, --objective regression and --target residual")
+    if a.shift and a.mix:
+        raise SystemExit("--shift and --mix are not combined")
 
     if a.stats_cache is None:
         a.stats_cache = os.path.join(HERE, f"band_stats_{a.target}.pt")
 
     print("device:", device, "seed:", a.seed, "target:", a.target, "objective:", a.objective,
           "pred:", a.pred, "loss:", a.loss_weight, "clouds:", a.cloud_masks,
-          "blend:", f"{a.blend} (dilate {a.mask_dilate})")
+          "blend:", f"{a.blend} (dilate {a.mask_dilate})", "mix:", a.mix,
+          "mask_noise:", a.mask_noise, "grad_loss:", a.grad_loss, "shift:", a.shift)
     os.makedirs(a.out, exist_ok=True)
 
     train_workers = 0 if a.dry_run else a.num_workers
@@ -345,11 +366,13 @@ def main():
         pin_memory=(device == "cuda"),
         drop_last=True,
         collate_fn=Prepare(stats, cond_stats, residual, terrain_cache, crop=a.patch, augment=bool(a.augment),
-                           masks=bool(a.blend), mask_dilate=a.mask_dilate, mix=bool(a.mix)),
+                           masks=bool(a.blend), mask_dilate=a.mask_dilate, mix=bool(a.mix),
+                           mask_noise=a.mask_noise if a.blend else 0.0),
     )
 
     cch = cond_channels(a.input_t, masks=bool(a.blend), mix=bool(a.mix))
-    net = UNet(cond_ch=cch, base=a.base_ch, out_ch=13 + (MIX_HEADS if a.mix else 0), x_ch=13).to(device)
+    extra_out = MIX_HEADS if a.mix else (SHIFT_HEADS if a.shift else 0)
+    net = UNet(cond_ch=cch, base=a.base_ch, out_ch=13 + extra_out, x_ch=13).to(device)
     diffusion = GaussianDiffusion(T=a.diffusion_steps, device=device)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr)
     ema = EMA(net, a.ema) if a.ema > 0 else None
@@ -358,8 +381,13 @@ def main():
     best_val, since_best = float("inf"), 0
     if a.resume and os.path.exists(a.resume):
         ck = torch.load(a.resume, map_location=device, weights_only=False)
-        adapt = bool(a.mix) and not ck.get("mix")
-        if adapt:
+        adapt = (bool(a.mix) and not ck.get("mix")) or (bool(a.shift) and not ck.get("shift"))
+        if adapt and a.shift:
+            # the offset head starts at "no shift": standardised residual 0 reflectance, per band
+            no_shift = (-stats[0] / stats[1]).tolist()
+            net.load_state_dict(adapt_to_mix(ck["net"], net.state_dict(), ck["cond_ch"], head_bias=no_shift))
+            print("adapted the checkpoint to the shift head (starts with no shift)", flush=True)
+        elif adapt:
             net.load_state_dict(adapt_to_mix(ck["net"], net.state_dict(), ck["cond_ch"]))
             print("adapted the checkpoint to the mixture heads (new inputs start at zero; the network "
                   "keeps most of the weight at first)", flush=True)
@@ -367,7 +395,8 @@ def main():
             net.load_state_dict(ck["net"])
             opt.load_state_dict(ck["opt"])
         if ema is not None and ck.get("ema"):
-            ema.load_state_dict(adapt_to_mix(ck["ema"], net.state_dict(), ck["cond_ch"]) if adapt else ck["ema"])
+            ema.load_state_dict(adapt_to_mix(ck["ema"], net.state_dict(), ck["cond_ch"],
+                                             head_bias=no_shift if a.shift else None) if adapt else ck["ema"])
             ema.num_updates = ck.get("gstep", 0)
         if a.reset_epochs:
             start_epoch = 0
@@ -403,7 +432,15 @@ def main():
                     out = net(torch.zeros_like(x0), cond, t_zero)
                     if a.mix:
                         out = mix_output(out, cond)
-                    loss = regression_loss(out, x0, cond_blend_mask(cond) if a.blend else None)
+                    if a.shift:
+                        # every pixel counts: the clear ones are corrected by the offset head now
+                        full = shift_output(out, cond)
+                        loss = regression_loss(full, x0, None)
+                        out = out[:, :13]
+                    else:
+                        loss = regression_loss(out, x0, cond_blend_mask(cond) if a.blend else None)
+                    if a.grad_loss and a.blend:
+                        loss = loss + a.grad_loss * grad_loss(out, x0, cond_blend_mask(cond), stats)
                 else:
                     loss = diffusion.training_loss(net, x0, cond, weighting=a.loss_weight,
                                                    gamma=a.min_snr_gamma, pred=a.pred)
@@ -458,6 +495,7 @@ def main():
                     "target_mode": a.target, "loss_weight": a.loss_weight,
                     "objective": a.objective, "pred": a.pred,
                     "blend": int(a.blend), "mask_dilate": a.mask_dilate, "mix": int(a.mix),
+                    "mask_noise": a.mask_noise, "grad_loss": a.grad_loss, "shift": int(a.shift),
                     "ema": ema.state_dict() if ema is not None else None,
                     "val": val, "val_rmse": rmse, "best_val": best_val}, ck_path)
         if score is not None:

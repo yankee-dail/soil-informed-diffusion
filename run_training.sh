@@ -38,6 +38,10 @@ case "$VARIANT" in
   reg)  TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}" ;;
   regb) TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}"; BLEND="${BLEND:-1}" ;;
   # regb plus a learned per-pixel mixture of copy / temporal composite / network (hybrid method)
+  # regb trained against cloud-mask false positives, with a gradient loss for sharper output
+  regbn) TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}"; BLEND="${BLEND:-1}"; MASK_NOISE="${MASK_NOISE:-0.5}"; GRAD_LOSS="${GRAD_LOSS:-1.0}" ;;
+  # regbn plus a global per-band correction of the clear pixels (low-cloud fix)
+  regbs) TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}"; BLEND="${BLEND:-1}"; MASK_NOISE="${MASK_NOISE:-0.5}"; GRAD_LOSS="${GRAD_LOSS:-1.0}"; SHIFT="${SHIFT:-1}" ;;
   mixb) TARGET_MODE="${TARGET_MODE:-residual}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}"; OBJECTIVE="${OBJECTIVE:-regression}"; BLEND="${BLEND:-1}"; MIX="${MIX:-1}" ;;
   *)    TARGET_MODE="${TARGET_MODE:-absolute}"; LOSS_WEIGHT="${LOSS_WEIGHT:-uniform}" ;;
 esac
@@ -101,7 +105,7 @@ train() {
       --num_workers "$NUM_WORKERS" --cloud_masks "$CLOUD_MASKS" --log_every "$LOG_EVERY" \
       --augment "$AUGMENT" --seed "$SEED" --snapshot_every "$SNAPSHOT_EVERY" \
       --ema "$EMA" --val_batches "$VAL_BATCHES" --patience "$PATIENCE" \
-      --target "$TARGET_MODE" --loss_weight "$LOSS_WEIGHT" --objective "$OBJECTIVE" --pred "$PRED" --blend "$BLEND" --mix "${MIX:-0}" --mask_dilate "$MASK_DILATE" --val_every "$VAL_EVERY" --val_sample_batches "$VAL_SAMPLE_BATCHES" --stats_cache "$STATS_CACHE" ${CACHE_DIR:+--cache_dir "$CACHE_DIR"} --out "$out" ${targs[@]+"${targs[@]}"} \
+      --target "$TARGET_MODE" --loss_weight "$LOSS_WEIGHT" --objective "$OBJECTIVE" --pred "$PRED" --blend "$BLEND" --mix "${MIX:-0}" --shift "${SHIFT:-0}" --mask_noise "${MASK_NOISE:-0}" --grad_loss "${GRAD_LOSS:-0}" --mask_dilate "$MASK_DILATE" --val_every "$VAL_EVERY" --val_sample_batches "$VAL_SAMPLE_BATCHES" --stats_cache "$STATS_CACHE" ${CACHE_DIR:+--cache_dir "$CACHE_DIR"} --out "$out" ${targs[@]+"${targs[@]}"} \
       ${resume[@]+"${resume[@]}"} "$@") 2>&1 | tee -a "$LOG_DIR/$(basename "$out").log"
 }
 
@@ -203,12 +207,17 @@ fi
 
 if has eval; then
   need TEST_ROOT eval
-  log "eval: least_cloudy baseline (reproduction check)"
   [[ -n "$EVAL_MAX_SAMPLES" ]] && echo "NOTE: EVAL_MAX_SAMPLES=$EVAL_MAX_SAMPLES — these numbers are a wiring check, not results"
-  (cd "$DIFF_DIR" && "$PY" ../sen12mscrts/eval_sen12mscrts.py --repo "$REPO" --root2 "$TEST_ROOT" \
-      --region "$REGION" --cloud_masks "$CLOUD_MASKS" ${EVAL_MAX_SAMPLES:+--max_samples "$EVAL_MAX_SAMPLES"} \
-      ${CACHE_DIR:+--cache_dir "$CACHE_DIR"} \
-      --model least_cloudy --out "$RESULTS/least_cloudy${RUN_TAG}.json") 2>&1 | tee -a "$LOG_DIR/eval.log"
+  # the baseline does not depend on the model: reuse its result (FORCE_BASELINE=1 recomputes it)
+  if [[ -f "$RESULTS/least_cloudy${RUN_TAG}.json" && -z "$EVAL_MAX_SAMPLES" && "${FORCE_BASELINE:-0}" != 1 ]]; then
+    log "eval: least_cloudy baseline already in $RESULTS/least_cloudy${RUN_TAG}.json (FORCE_BASELINE=1 reruns it)"
+  else
+    log "eval: least_cloudy baseline (reproduction check)"
+    (cd "$DIFF_DIR" && "$PY" ../sen12mscrts/eval_sen12mscrts.py --repo "$REPO" --root2 "$TEST_ROOT" \
+        --region "$REGION" --cloud_masks "$CLOUD_MASKS" ${EVAL_MAX_SAMPLES:+--max_samples "$EVAL_MAX_SAMPLES"} \
+        ${CACHE_DIR:+--cache_dir "$CACHE_DIR"} \
+        --model least_cloudy --out "$RESULTS/least_cloudy${RUN_TAG}.json") 2>&1 | tee -a "$LOG_DIR/eval.log"
+  fi
 
   jsons=("$RESULTS/least_cloudy${RUN_TAG}.json")
   if [[ -n "$(ckpt_for "$RUN_TERRAIN")" ]]; then

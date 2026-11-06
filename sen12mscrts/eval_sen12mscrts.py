@@ -26,7 +26,7 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
-from metrics import img_metrics, Meter
+from metrics import img_metrics_batch, Meter
 
 
 def least_cloudy(batch):
@@ -105,7 +105,14 @@ def main():
     ap.add_argument("--out", default="results/eval.json")
     ap.add_argument("--dry_run", action="store_true")
     ap.add_argument("--cache_dir", default=None, help="read the test split from the patch cache")
+    ap.add_argument("--metrics_device", default="auto",
+                    help="where SSIM is computed: auto (cuda if available), cuda, cpu (torch) or numpy; "
+                         "same values to within float rounding, cuda is much faster")
     a = ap.parse_args()
+    mdev = a.metrics_device
+    if mdev == "auto":
+        mdev = "cuda" if torch.cuda.is_available() else "numpy"
+    mdev = None if mdev == "numpy" else mdev
 
     predict = load_model(a.model)
     meter, n, t0 = Meter(), 0, time.time()
@@ -120,8 +127,7 @@ def main():
             pred = np.asarray(predict(batch), dtype=np.float32)
             assert pred.shape == target.shape, (pred.shape, target.shape)
             ref = least_cloudy(batch)
-            for b in range(target.shape[0]):
-                m = img_metrics(target[b:b + 1], pred[b:b + 1])
+            for b, m in enumerate(img_metrics_batch(target, pred, mdev)):
                 meter.add(m)
                 rm.add(m)
                 if np.sqrt(np.mean((ref[b] - target[b]) ** 2)) < IDENTICAL:

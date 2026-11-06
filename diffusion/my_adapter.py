@@ -35,7 +35,7 @@ def _lazy_load():
         return
     ck = torch.load(_CKPT_PATH, map_location=_device, weights_only=False)
     net = UNet(cond_ch=ck["cond_ch"], base=ck.get("base_ch", 48),
-               out_ch=16 if ck.get("mix") else 13, x_ch=13).to(_device)
+               out_ch=16 if ck.get("mix") else (26 if ck.get("shift") else 13), x_ch=13).to(_device)
     weights, which = ck["net"], "raw"
     if _USE_EMA and ck.get("ema"):
         weights, which = ck["ema"], "ema"
@@ -52,6 +52,7 @@ def _lazy_load():
     _state["blend"] = bool(ck.get("blend", 0))
     _state["mask_dilate"] = ck.get("mask_dilate", 0)
     _state["mix"] = bool(ck.get("mix", 0))
+    _state["shift"] = bool(ck.get("shift", 0))
     if _state["band_stats"] is None:
         print("[my_adapter] WARNING: checkpoint has no band_stats; falling back to [-1, 1]",
               file=sys.stderr)
@@ -63,7 +64,7 @@ def _lazy_load():
           f"ddim_steps={_DDIM_STEPS}, terrain={'on' if _state['terrain_cache'] else 'off'}, "
           f"weights={which}, samples={_SAMPLES}, "
           f"target={ck.get('target_mode', 'absolute')}, objective={_state['objective']}, "
-          f"pred={_state['pred']}, blend={_state['blend']} (dilate {_state['mask_dilate']}), mix={_state['mix']}, gate={_GATE}",
+          f"pred={_state['pred']}, blend={_state['blend']} (dilate {_state['mask_dilate']}), mix={_state['mix']}, shift={_state['shift']}, gate={_GATE}",
           file=sys.stderr)
 
 
@@ -78,8 +79,9 @@ def predict(batch):
                                   mask_dilate=_state["mask_dilate"], mix=_state["mix"])
     cond = cond.to(_device, non_blocking=True)
     x0_pred = predict_x0(net, diffusion, cond, objective=_state["objective"], pred=_state["pred"],
-                         n_steps=_DDIM_STEPS, samples=_SAMPLES, seed=_SEED, mix=_state["mix"])
-    mask = cond_blend_mask(cond) if _state["blend"] else None
+                         n_steps=_DDIM_STEPS, samples=_SAMPLES, seed=_SEED, mix=_state["mix"], shift=_state["shift"])
+    # shift models return the full output (clear pixels corrected too): nothing to blend
+    mask = cond_blend_mask(cond) if (_state["blend"] and not _state["shift"]) else None
     if mask is not None and _GATE > 0:
         cov = reference_mask(batch, 0).mean(dim=(1, 2, 3)).to(mask.device)
         mask = mask * (cov > _GATE).to(mask.dtype)[:, None, None, None]
