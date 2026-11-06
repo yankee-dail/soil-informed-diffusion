@@ -3,7 +3,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/variants.sh [base|v2|v3|reg|regb ...]
+Usage: scripts/variants.sh [base|v2|v3|reg|regb|mixb ...]
 
 Trains and evaluates each variant end to end, one after another. Nothing is shared
 between them: separate run directories, separate band statistics and separate result
@@ -24,7 +24,7 @@ USAGE
 
 LIST="${*:-base v2}"
 for v in $LIST; do
-  case "$v" in base|v2|v3|reg|regb) ;; *) fail "Unknown variant '$v' (expected base, v2, v3, reg or regb)" ;; esac
+  case "$v" in base|v2|v3|reg|regb|mixb) ;; *) fail "Unknown variant '$v' (expected base, v2, v3, reg, regb or mixb)" ;; esac
 done
 
 for v in $LIST; do

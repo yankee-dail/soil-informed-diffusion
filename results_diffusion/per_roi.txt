@@ -1,0 +1,50 @@
+
+== regb_terrain_america-africa-asiaEast_d2
+
+| region | ROI | n | cloud cover | least_cloudy | model | change | 95% CI of change | patches won |
+|---|---|---|---|---|---|---|---|---|
+| america | ROIs1158/106 | 221 | 12.2% | 0.0498 | 0.0472 | +5.3% | [+1.9%, +8.8%] | 57% |
+| america | ROIs1970/132 | 227 | 5.9% | 0.0442 | 0.0440 | +0.4% | [-0.0%, +0.9%] | 59% |
+| africa | ROIs2017/140 | 269 | 25.9% | 0.0972 | 0.0907 | +6.6% | [+5.3%, +8.2%] | 83% |
+| africa | ROIs2017/32 | 198 | 16.1% | 0.0472 | 0.0604 | -28.1% | [-34.8%, -21.7%] | 18% |
+| asiaEast | ROIs1868/119 | 215 | 12.3% | 0.0721 | 0.0680 | +5.7% | [+4.8%, +6.7%] | 88% |
+| asiaEast | ROIs1868/73 | 234 | 18.6% | 0.1025 | 0.0920 | +10.2% | [+8.2%, +12.3%] | 87% |
+| asiaEast | ROIs1970/139 | 267 | 4.3% | 0.0653 | 0.0664 | -1.8% | [-2.2%, -1.4%] | 25% |
+
+all test patches except the 195 identical ones (n=1631): least_cloudy 0.0695, model 0.0679, change +2.4%
+  95% CI resampling patches:       [+1.5%, +3.4%]
+  95% CI resampling whole ROIs (7): [-5.2%, +8.8%]
+
+by cloud cover of the least cloudy frame (same patches):
+
+| cloud cover | n | least_cloudy | model | change | 95% CI |
+|---|---|---|---|---|---|
+| under 5% | 404 | 0.0563 | 0.0569 | -1.1% | [-1.8%, -0.6%] |
+| 5-20% | 841 | 0.0605 | 0.0613 | -1.3% | [-2.7%, +0.0%] |
+| 20-50% | 367 | 0.0988 | 0.0909 | +8.0% | [+6.2%, +9.8%] |
+| over 50% | 19 | 0.1873 | 0.1475 | +21.2% | [+14.5%, +27.6%] |
+
+== mixb_terrain_america-africa-asiaEast_d2
+
+| region | ROI | n | cloud cover | least_cloudy | model | change | 95% CI of change | patches won |
+|---|---|---|---|---|---|---|---|---|
+| america | ROIs1158/106 | 221 | 12.2% | 0.0498 | 0.0474 | +4.8% | [+1.5%, +8.3%] | 54% |
+| america | ROIs1970/132 | 227 | 5.9% | 0.0442 | 0.0440 | +0.5% | [+0.0%, +0.9%] | 57% |
+| africa | ROIs2017/140 | 269 | 25.9% | 0.0972 | 0.0907 | +6.7% | [+5.4%, +8.2%] | 83% |
+| africa | ROIs2017/32 | 198 | 16.1% | 0.0472 | 0.0610 | -29.5% | [-36.2%, -22.9%] | 19% |
+| asiaEast | ROIs1868/119 | 215 | 12.3% | 0.0721 | 0.0680 | +5.8% | [+4.8%, +6.7%] | 89% |
+| asiaEast | ROIs1868/73 | 234 | 18.6% | 0.1025 | 0.0923 | +9.9% | [+8.0%, +12.0%] | 87% |
+| asiaEast | ROIs1970/139 | 267 | 4.3% | 0.0653 | 0.0660 | -1.1% | [-1.4%, -0.9%] | 31% |
+
+all test patches except the 195 identical ones (n=1631): least_cloudy 0.0695, model 0.0679, change +2.3%
+  95% CI resampling patches:       [+1.4%, +3.3%]
+  95% CI resampling whole ROIs (7): [-5.5%, +8.4%]
+
+by cloud cover of the least cloudy frame (same patches):
+
+| cloud cover | n | least_cloudy | model | change | 95% CI |
+|---|---|---|---|---|---|
+| under 5% | 404 | 0.0563 | 0.0568 | -0.9% | [-1.6%, -0.4%] |
+| 5-20% | 841 | 0.0605 | 0.0613 | -1.4% | [-2.8%, -0.0%] |
+| 20-50% | 367 | 0.0988 | 0.0912 | +7.7% | [+5.9%, +9.5%] |
+| over 50% | 19 | 0.1873 | 0.1470 | +21.5% | [+14.6%, +28.0%] |

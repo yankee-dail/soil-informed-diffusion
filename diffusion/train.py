@@ -15,9 +15,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "sen12mscrts"))
 
 from model import UNet
 from gaussian_diffusion import GaussianDiffusion
-from data import Prepare, build_conditioning, cond_blend_mask, cond_channels, band_stats, reference_frame
+from data import (Prepare, build_conditioning, cond_blend_mask, cond_channels, band_stats, reference_frame,
+                  mix_output, MIX_HEADS)
 from inference import predict_x0, to_reflectance
-from patch_cache import cached
+from patch_cache import CachedDataset, cached, find_cache, _finish
 try:
     from terrain import TerrainCache
 except ImportError:
@@ -60,13 +61,14 @@ def validate(net, diffusion, loader, terrain_cache, stats, cond_stats, residual,
     use_amp = (device == "cuda")
     for bi, batch in enumerate(loader):
         x0, cond = build_conditioning(batch, terrain_cache, stats, residual=residual,
-                                      cond_stats=cond_stats, masks=bool(a.blend), mask_dilate=a.mask_dilate)
+                                      cond_stats=cond_stats, masks=bool(a.blend), mask_dilate=a.mask_dilate,
+                                      mix=bool(a.mix))
         x0 = x0.to(device, non_blocking=True)
         cond = cond.to(device, non_blocking=True)
         mask = cond_blend_mask(cond) if a.blend else None
         b = x0.shape[0]
         if a.objective == "regression":
-            out = predict_x0(net, diffusion, cond, objective="regression")
+            out = predict_x0(net, diffusion, cond, objective="regression", mix=bool(a.mix))
             losses.append(regression_loss(out, x0, mask).item())
         else:
             for t_val in (100, 400, 800):
@@ -77,9 +79,9 @@ def validate(net, diffusion, loader, terrain_cache, stats, cond_stats, residual,
                     out = net(xt, cond, t)
                 target = diffusion.target(x0, noise, t, a.pred)
                 losses.append(torch.nn.functional.mse_loss(out.float(), target.float()).item())
-        if bi < a.val_sample_batches:
+        if a.val_sample_batches <= 0 or bi < a.val_sample_batches:
             x0_hat = predict_x0(net, diffusion, cond, objective=a.objective, pred=a.pred,
-                                n_steps=a.val_steps, seed=seed)
+                                n_steps=a.val_steps, seed=seed, mix=bool(a.mix))
             pred = to_reflectance(x0_hat, batch, stats, residual, mask=mask)
             tgt = torch.as_tensor(batch["target"]["S2"][0], dtype=torch.float32).to(device)
             ref = reference_frame(batch).to(device).clamp(0, 1)
@@ -88,6 +90,35 @@ def validate(net, diffusion, loader, terrain_cache, stats, cond_stats, residual,
     net.train()
     mean = lambda v: sum(v) / len(v) if v else None
     return mean(losses), mean(err), mean(err_ref)
+
+
+def adapt_to_mix(old, new, old_cond_ch):
+    """Weights of a network without the mixture heads -> the shapes with them. The 14 extra
+    conditioning channels sit just before the last one (the blend mask); they and the new heads
+    start at zero, with the logit bias favouring the network's own estimate."""
+    out = {}
+    for k, v in new.items():
+        o = old[k].to(v.device, v.dtype)
+        if o.shape == v.shape:
+            out[k] = o
+        elif k == "in_conv.weight":
+            w = torch.zeros_like(v)
+            n = 13 + old_cond_ch
+            w[:, :n - 1] = o[:, :n - 1]
+            w[:, -1] = o[:, n - 1]
+            out[k] = w
+        elif k == "out_conv.weight":
+            w = torch.zeros_like(v)
+            w[:13] = o
+            out[k] = w
+        elif k == "out_conv.bias":
+            b = torch.zeros_like(v)
+            b[:13] = o
+            b[13:] = torch.tensor([0.0, 0.0, 3.0][:v.shape[0] - 13], dtype=v.dtype, device=v.device)
+            out[k] = b
+        else:
+            raise RuntimeError(f"cannot adapt {k}: {tuple(o.shape)} -> {tuple(v.shape)}")
+    return out
 
 
 def regression_loss(out, x0, mask=None):
@@ -116,8 +147,56 @@ def load_or_compute_stats(path, ds, a, residual):
     return stats
 
 
-def _cache_name(a, split, n):
-    return f"{split}_{a.region}_t{a.input_t}_{a.cloud_masks}_n{n}"
+def _cache_name(a, split, n, region=None):
+    return f"{split}_{region or a.region}_t{a.input_t}_{a.cloud_masks}_n{n}"
+
+
+def regions(a):
+    """--region takes one region or a comma-separated list (america,africa,asiaEast)."""
+    return [r.strip() for r in a.region.split(",") if r.strip()]
+
+
+def val_subset(vds, a):
+    """The evenly spaced validation patches used for one region."""
+    span = torch.linspace(0, len(vds) - 1, steps=min(a.val_batches * a.batch_size, len(vds)))
+    return torch.utils.data.Subset(vds, sorted({int(i) for i in span}))
+
+
+def interleave(datasets):
+    """Concatenate, ordered round-robin across the parts, so the first validation batches (the
+    ones sampled when val_sample_batches > 0) cover every region."""
+    cat = torch.utils.data.ConcatDataset(datasets)
+    offs = [0] + list(np.cumsum([len(d) for d in datasets]))
+    order = [offs[k] + i for i in range(max(len(d) for d in datasets))
+             for k, d in enumerate(datasets) if i < len(d)]
+    return torch.utils.data.Subset(cat, order)
+
+
+def region_datasets(a, split, crop=0):
+    """One dataset per region, each through its own patch cache when --cache_dir is set."""
+    out = []
+    for r in regions(a):
+        root = find_cache(a.cache_dir, split, r, a.input_t, a.cloud_masks) if a.cache_dir else None
+        if root and not a.rebuild_cache:
+            # no raw data needed: the loader would list folders that may have been deleted
+            ds = _finish(root, crop, a.terrain_cache, a.cloud_masks)
+            print(f"{split}: {len(ds)} patches from {r} (cache {os.path.basename(root)})", flush=True)
+            out.append(ds)
+            continue
+        ra = copy.copy(a)
+        ra.region = r
+        ds = build_dataset(ra, split=split)
+        if len(ds) == 0:
+            print(f"{split} split of {r} is empty", flush=True)
+            continue
+        if split == "val":
+            ds = val_subset(ds, a)
+        if a.cache_dir:
+            ds = cached(ds, os.path.join(a.cache_dir, _cache_name(a, split, len(ds), r)), a.num_workers,
+                        crop=crop, terrain_dir=a.terrain_cache, cloud_masks=a.cloud_masks)
+        print(f"{split}: {len(ds)} patches from {r}", flush=True)
+        out.append(ds)
+    return out
 
 
 def build_dataset(a, split="train"):
@@ -143,7 +222,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="~/UnCRtainTS")
     ap.add_argument("--root", default="", help="folder of the SEN12MS-CR-TS TRAIN split")
-    ap.add_argument("--region", default="all")
+    ap.add_argument("--region", default="all", help="a region, or several: america,africa,asiaEast")
     ap.add_argument("--cloud_masks", default="cloud_cloudshadow_mask",
                     choices=["s2cloudless_mask", "s2cloudless_map", "cloud_cloudshadow_mask"],
                     help="cloud_cloudshadow_mask is pure numpy/scipy and much faster than LightGBM")
@@ -170,6 +249,10 @@ def main():
     ap.add_argument("--blend", type=int, default=0,
                     help="1: per-pixel cloud masks as conditioning, the output keeps the least cloudy "
                          "frame wherever it is clear, and the loss covers only the cloudy pixels")
+    ap.add_argument("--mix", type=int, default=0,
+                    help="1 (needs --blend 1, regression, residual): the network also outputs per-pixel "
+                         "weights over copy / temporal composite / its own estimate. Starting from a "
+                         "checkpoint without it (--resume --reset_epochs) adapts the weights.")
     ap.add_argument("--mask_dilate", type=int, default=0,
                     help="pixels by which the blend mask grows past the detected clouds")
     ap.add_argument("--loss_weight", default="min_snr", choices=["uniform", "min_snr"])
@@ -178,7 +261,8 @@ def main():
     ap.add_argument("--val_batches", type=int, default=4)
     ap.add_argument("--val_every", type=int, default=5, help="validate every N epochs (and at the end)")
     ap.add_argument("--val_sample_batches", type=int, default=2,
-                    help="validation batches also sampled and scored by RMSE; best.pt follows that RMSE")
+                    help="validation batches also sampled and scored by RMSE; best.pt follows that "
+                         "RMSE; 0 scores all of them (cheap for regression)")
     ap.add_argument("--val_steps", type=int, default=10, help="DDIM steps for validation sampling")
     ap.add_argument("--patience", type=int, default=0)
     ap.add_argument("--augment", type=int, default=1)
@@ -186,6 +270,8 @@ def main():
     ap.add_argument("--stats_cache", default=None)
     ap.add_argument("--cache_dir", default=None,
                     help="preprocessed patch cache (float16 memmaps); built on first use")
+    ap.add_argument("--rebuild_cache", action="store_true",
+                    help="build caches from the raw data even when a finished one exists")
     ap.add_argument("--stat_batches", type=int, default=20)
     ap.add_argument("--log_every", type=int, default=20)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -204,6 +290,12 @@ def main():
         a.pred = ck_preview.get("pred", "eps")
         a.blend = int(ck_preview.get("blend", 0))
         a.mask_dilate = ck_preview.get("mask_dilate", 0)
+        if ck_preview.get("mix"):
+            a.mix = 1
+        elif a.mix:
+            a.reset_epochs = True      # adapting a checkpoint that has no mixture heads: a new run
+    if a.mix and not (a.blend and a.objective == "regression" and a.target == "residual"):
+        raise SystemExit("--mix needs --blend 1, --objective regression and --target residual")
 
     if a.stats_cache is None:
         a.stats_cache = os.path.join(HERE, f"band_stats_{a.target}.pt")
@@ -214,24 +306,18 @@ def main():
     os.makedirs(a.out, exist_ok=True)
 
     train_workers = 0 if a.dry_run else a.num_workers
-    ds = build_dataset(a)
-    if a.cache_dir:
-        ds = cached(ds, os.path.join(a.cache_dir, _cache_name(a, "train", len(ds))), a.num_workers,
-                    crop=a.patch, terrain_dir=a.terrain_cache, cloud_masks=a.cloud_masks)
+    parts = region_datasets(a, "train", crop=a.patch)
+    ds = parts[0] if len(parts) == 1 else torch.utils.data.ConcatDataset(parts)
 
     residual = a.target == "residual"
     val_dl = None
     if a.val_batches:
         try:
-            vds = build_dataset(a, split="val")
-            if len(vds) == 0:
+            vparts = region_datasets(a, "val")
+            if not vparts:
                 print("validation split is empty; training without validation.", flush=True)
             else:
-                span = torch.linspace(0, len(vds) - 1, steps=min(a.val_batches * a.batch_size, len(vds)))
-                vds = torch.utils.data.Subset(vds, sorted({int(i) for i in span}))
-                if a.cache_dir:
-                    vds = cached(vds, os.path.join(a.cache_dir, _cache_name(a, "val", len(vds))),
-                                 a.num_workers, terrain_dir=a.terrain_cache, cloud_masks=a.cloud_masks)
+                vds = vparts[0] if len(vparts) == 1 else interleave(vparts)
                 val_dl = DataLoader(vds, batch_size=a.batch_size, shuffle=False, num_workers=0)
                 print(f"validation: {len(vds)} patches")
         except Exception as exc:
@@ -259,11 +345,11 @@ def main():
         pin_memory=(device == "cuda"),
         drop_last=True,
         collate_fn=Prepare(stats, cond_stats, residual, terrain_cache, crop=a.patch, augment=bool(a.augment),
-                           masks=bool(a.blend), mask_dilate=a.mask_dilate),
+                           masks=bool(a.blend), mask_dilate=a.mask_dilate, mix=bool(a.mix)),
     )
 
-    cch = cond_channels(a.input_t, masks=bool(a.blend))
-    net = UNet(cond_ch=cch, base=a.base_ch).to(device)
+    cch = cond_channels(a.input_t, masks=bool(a.blend), mix=bool(a.mix))
+    net = UNet(cond_ch=cch, base=a.base_ch, out_ch=13 + (MIX_HEADS if a.mix else 0), x_ch=13).to(device)
     diffusion = GaussianDiffusion(T=a.diffusion_steps, device=device)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr)
     ema = EMA(net, a.ema) if a.ema > 0 else None
@@ -272,10 +358,16 @@ def main():
     best_val, since_best = float("inf"), 0
     if a.resume and os.path.exists(a.resume):
         ck = torch.load(a.resume, map_location=device, weights_only=False)
-        net.load_state_dict(ck["net"])
-        opt.load_state_dict(ck["opt"])
+        adapt = bool(a.mix) and not ck.get("mix")
+        if adapt:
+            net.load_state_dict(adapt_to_mix(ck["net"], net.state_dict(), ck["cond_ch"]))
+            print("adapted the checkpoint to the mixture heads (new inputs start at zero; the network "
+                  "keeps most of the weight at first)", flush=True)
+        else:
+            net.load_state_dict(ck["net"])
+            opt.load_state_dict(ck["opt"])
         if ema is not None and ck.get("ema"):
-            ema.load_state_dict(ck["ema"])
+            ema.load_state_dict(adapt_to_mix(ck["ema"], net.state_dict(), ck["cond_ch"]) if adapt else ck["ema"])
             ema.num_updates = ck.get("gstep", 0)
         if a.reset_epochs:
             start_epoch = 0
@@ -309,6 +401,8 @@ def main():
                 if a.objective == "regression":
                     t_zero = torch.zeros(x0.shape[0], dtype=torch.long, device=device)
                     out = net(torch.zeros_like(x0), cond, t_zero)
+                    if a.mix:
+                        out = mix_output(out, cond)
                     loss = regression_loss(out, x0, cond_blend_mask(cond) if a.blend else None)
                 else:
                     loss = diffusion.training_loss(net, x0, cond, weighting=a.loss_weight,
@@ -359,11 +453,11 @@ def main():
         score = rmse if rmse is not None else val
         torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "gstep": gstep,
                     "cond_ch": cch, "base_ch": a.base_ch, "diffusion_steps": a.diffusion_steps,
-                    "input_t": a.input_t, "band_stats": stats, "cond_stats": cond_stats, "train_crop": a.patch,
+                    "input_t": a.input_t, "region": a.region, "band_stats": stats, "cond_stats": cond_stats, "train_crop": a.patch,
                     "train_terrain": bool(a.terrain_cache), "seed": a.seed,
                     "target_mode": a.target, "loss_weight": a.loss_weight,
                     "objective": a.objective, "pred": a.pred,
-                    "blend": int(a.blend), "mask_dilate": a.mask_dilate,
+                    "blend": int(a.blend), "mask_dilate": a.mask_dilate, "mix": int(a.mix),
                     "ema": ema.state_dict() if ema is not None else None,
                     "val": val, "val_rmse": rmse, "best_val": best_val}, ck_path)
         if score is not None:

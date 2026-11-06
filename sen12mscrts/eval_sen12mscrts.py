@@ -52,7 +52,7 @@ def load_model(spec):
     return getattr(importlib.import_module(mod), fn)
 
 
-def build_dataset(a):
+def build_dataset(a, region=None):
     if a.dry_run:
         from mock_dataset import MockSEN12MSCRTS
         return MockSEN12MSCRTS()
@@ -61,9 +61,32 @@ def build_dataset(a):
     imported = None
     if a.import_data_path:
         imported = np.load(os.path.expanduser(a.import_data_path), allow_pickle=True).item()
-    return SEN12MSCRTS(os.path.expanduser(a.root2), split="test", region=a.region, sample_type="cloudy_cloudfree",
+    return SEN12MSCRTS(os.path.expanduser(a.root2), split="test", region=region or a.region, sample_type="cloudy_cloudfree",
                        n_input_samples=a.input_t, import_data_path=imported, sampler="fixed", custom_samples=None,
                        cloud_masks=a.cloud_masks)
+
+
+def build_datasets(a):
+    """[(region, dataset)]: --region may list several regions; with --cache_dir each test split is
+    read from (and on first use written to) the patch cache that training and headroom.py use."""
+    out = []
+    for r in ([a.region] if a.dry_run else [x.strip() for x in a.region.split(",") if x.strip()]):
+        if a.cache_dir and not a.dry_run:
+            sys.path.insert(0, os.path.join(HERE, "..", "diffusion"))
+            from patch_cache import cached, find_cache, CachedDataset
+            root = find_cache(a.cache_dir, "test", r, a.input_t, a.cloud_masks)
+            if root:  # no raw data needed
+                out.append((r, CachedDataset(root)))
+                continue
+        ds = build_dataset(a, r)
+        if a.cache_dir and not a.dry_run:
+            root = os.path.join(a.cache_dir, f"test_{r}_t{a.input_t}_{a.cloud_masks}_n{len(ds)}")
+            ds = cached(ds, root, num_workers=4, cloud_masks=a.cloud_masks)
+        out.append((r, ds))
+    return out
+
+
+IDENTICAL = 1e-4  # least_cloudy RMSE below this: the target is one of the input frames
 
 
 def main():
@@ -81,22 +104,39 @@ def main():
     ap.add_argument("--max_samples", type=int, default=0)
     ap.add_argument("--out", default="results/eval.json")
     ap.add_argument("--dry_run", action="store_true")
+    ap.add_argument("--cache_dir", default=None, help="read the test split from the patch cache")
     a = ap.parse_args()
 
-    ds = build_dataset(a)
-    dl = torch.utils.data.DataLoader(ds, batch_size=a.batch_size, shuffle=False)
     predict = load_model(a.model)
     meter, n, t0 = Meter(), 0, time.time()
-    for batch in dl:
-        target = batch["target"]["S2"][0].numpy()
-        pred = np.asarray(predict(batch), dtype=np.float32)
-        assert pred.shape == target.shape, (pred.shape, target.shape)
-        for b in range(target.shape[0]):
-            meter.add(img_metrics(target[b:b + 1], pred[b:b + 1]))
-            n += 1
+    # patches whose target is one of the input frames: least_cloudy is exact there, so they are
+    # also left out in metrics_excl_identical
+    meter_ex, n_ident, per_region = Meter(), 0, {}
+    for region, ds in build_datasets(a):
+        dl = torch.utils.data.DataLoader(ds, batch_size=a.batch_size, shuffle=False)
+        rm = per_region.setdefault(region, Meter())
+        for batch in dl:
+            target = batch["target"]["S2"][0].numpy()
+            pred = np.asarray(predict(batch), dtype=np.float32)
+            assert pred.shape == target.shape, (pred.shape, target.shape)
+            ref = least_cloudy(batch)
+            for b in range(target.shape[0]):
+                m = img_metrics(target[b:b + 1], pred[b:b + 1])
+                meter.add(m)
+                rm.add(m)
+                if np.sqrt(np.mean((ref[b] - target[b]) ** 2)) < IDENTICAL:
+                    n_ident += 1
+                else:
+                    meter_ex.add(m)
+                n += 1
+            if a.max_samples and n >= a.max_samples:
+                break
         if a.max_samples and n >= a.max_samples:
             break
-    res = {"model": a.model, "n_samples": n, "input_t": a.input_t, "metrics": meter.value(),
+    res = {"model": a.model, "region": a.region, "n_samples": n, "input_t": a.input_t,
+           "metrics": meter.value(), "n_identical": n_ident,
+           "metrics_excl_identical": meter_ex.value() if n > n_ident else None,
+           "per_region": {r: m.value() for r, m in per_region.items()},
            "seconds": round(time.time() - t0, 1), "dry_run": a.dry_run}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=2)

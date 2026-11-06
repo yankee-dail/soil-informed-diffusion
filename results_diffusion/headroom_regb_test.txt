@@ -1,0 +1,32 @@
+n=508 patches; per-patch RMSE averaged (PSNR from per-patch RMSE, as metrics.py)
+
+least_cloudy within RMSE 0.005 of the target: 60 patches (12%); exactly equal (< 1e-4): 60
+least cloudy frame fully clear by its mask: 0 patches
+blend mask d0: 8.5% of pixels on average
+blend mask d2: 15.4% of pixels on average
+blend mask d4: 22.4% of pixels on average
+blend mask d8: 34.8% of pixels on average
+
+                                     all           cov=0       0.00-0.05       0.05-0.20       0.20-0.50       0.50-1.00
+n                                    508               0             202             267              39               0
+least_cloudy                0.0414/ 52.8               -    0.0307/ 77.9    0.0444/ 38.1    0.0763/ 23.6               -
+lc_clear                    0.0396/ 53.0               -    0.0307/ 77.9    0.0426/ 38.4    0.0652/ 24.9               -
+lc_cloudy                   0.0478/ 52.2               -    0.0309/ 78.0    0.0531/ 37.2    0.0999/ 21.5               -
+oracle_d0                   0.0375/ 53.4               -    0.0302/ 78.0    0.0403/ 38.8    0.0562/ 26.1               -
+oracle_d2                   0.0355/ 53.8               -    0.0295/ 78.1    0.0380/ 39.3    0.0493/ 27.2               -
+oracle_d4                   0.0338/ 54.2               -    0.0287/ 78.3    0.0361/ 39.8    0.0445/ 28.0               -
+oracle_d8                   0.0305/ 55.0               -    0.0267/ 78.8    0.0324/ 40.7    0.0374/ 29.6               -
+regb_terrain                0.0535/ 26.0               -    0.0511/ 26.2    0.0532/ 26.1    0.0678/ 24.3               -
+regb_terrain_cloudy         0.0494/ 27.0               -    0.0434/ 27.8    0.0501/ 26.8    0.0766/ 23.7               -
+regb_terrain_d0             0.0414/ 29.5               -    0.0325/ 32.2    0.0442/ 28.3    0.0689/ 24.4               -
+regb_terrain_d2             0.0417/ 29.1               -    0.0334/ 31.3    0.0443/ 28.1    0.0673/ 24.6               -
+regb_terrain_d4             0.0425/ 28.8               -    0.0346/ 30.6    0.0449/ 27.9    0.0668/ 24.6               -
+regb_terrain_d8             0.0445/ 28.1               -    0.0376/ 29.5    0.0466/ 27.5    0.0664/ 24.7               -
+regb_noterrain              0.0566/ 25.5               -    0.0541/ 25.7    0.0566/ 25.5    0.0684/ 24.0               -
+regb_noterrain_cloudy       0.0488/ 27.0               -    0.0427/ 27.9    0.0501/ 26.7    0.0712/ 24.0               -
+regb_noterrain_d0           0.0413/ 29.6               -    0.0323/ 32.4    0.0442/ 28.2    0.0672/ 24.4               -
+regb_noterrain_d2           0.0416/ 29.1               -    0.0333/ 31.5    0.0444/ 28.0    0.0655/ 24.6               -
+regb_noterrain_d4           0.0426/ 28.7               -    0.0348/ 30.6    0.0453/ 27.8    0.0650/ 24.7               -
+regb_noterrain_d8           0.0451/ 27.9               -    0.0383/ 29.3    0.0474/ 27.3    0.0648/ 24.7               -
+
+cells: mean RMSE / mean PSNR; columns: coverage of the least cloudy frame by its mask

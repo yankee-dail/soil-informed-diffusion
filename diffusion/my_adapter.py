@@ -9,7 +9,7 @@ sys.path.insert(0, HERE)
 
 from model import UNet
 from gaussian_diffusion import GaussianDiffusion
-from data import build_conditioning, cond_blend_mask
+from data import build_conditioning, cond_blend_mask, reference_mask
 from inference import predict_x0, to_reflectance
 try:
     from terrain import TerrainCache
@@ -21,6 +21,9 @@ _TERRAIN_DIR = os.environ.get("DIFF_TERRAIN", None)
 _DDIM_STEPS = int(os.environ.get("DIFF_STEPS", "50"))
 _SAMPLES = int(os.environ.get("DIFF_SAMPLES", "1"))
 _SEED = int(os.environ.get("DIFF_SEED", "1234"))
+# coverage gate: where the least cloudy frame has at most this fraction of cloudy pixels, copy it
+# unchanged (the model is worse than copying on nearly clear patches). 0 = off.
+_GATE = float(os.environ.get("DIFF_GATE", "0"))
 _USE_EMA = os.environ.get("DIFF_EMA", "1") != "0"
 
 _device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
@@ -31,7 +34,8 @@ def _lazy_load():
     if _state["net"] is not None:
         return
     ck = torch.load(_CKPT_PATH, map_location=_device, weights_only=False)
-    net = UNet(cond_ch=ck["cond_ch"], base=ck.get("base_ch", 48)).to(_device)
+    net = UNet(cond_ch=ck["cond_ch"], base=ck.get("base_ch", 48),
+               out_ch=16 if ck.get("mix") else 13, x_ch=13).to(_device)
     weights, which = ck["net"], "raw"
     if _USE_EMA and ck.get("ema"):
         weights, which = ck["ema"], "ema"
@@ -47,6 +51,7 @@ def _lazy_load():
     _state["pred"] = ck.get("pred", "eps")
     _state["blend"] = bool(ck.get("blend", 0))
     _state["mask_dilate"] = ck.get("mask_dilate", 0)
+    _state["mix"] = bool(ck.get("mix", 0))
     if _state["band_stats"] is None:
         print("[my_adapter] WARNING: checkpoint has no band_stats; falling back to [-1, 1]",
               file=sys.stderr)
@@ -58,7 +63,7 @@ def _lazy_load():
           f"ddim_steps={_DDIM_STEPS}, terrain={'on' if _state['terrain_cache'] else 'off'}, "
           f"weights={which}, samples={_SAMPLES}, "
           f"target={ck.get('target_mode', 'absolute')}, objective={_state['objective']}, "
-          f"pred={_state['pred']}, blend={_state['blend']} (dilate {_state['mask_dilate']})",
+          f"pred={_state['pred']}, blend={_state['blend']} (dilate {_state['mask_dilate']}), mix={_state['mix']}, gate={_GATE}",
           file=sys.stderr)
 
 
@@ -70,9 +75,12 @@ def predict(batch):
     residual = _state["residual"]
     x0, cond = build_conditioning(batch, _state["terrain_cache"], stats, residual=residual,
                                   cond_stats=_state["cond_stats"], masks=_state["blend"],
-                                  mask_dilate=_state["mask_dilate"])
+                                  mask_dilate=_state["mask_dilate"], mix=_state["mix"])
     cond = cond.to(_device, non_blocking=True)
     x0_pred = predict_x0(net, diffusion, cond, objective=_state["objective"], pred=_state["pred"],
-                         n_steps=_DDIM_STEPS, samples=_SAMPLES, seed=_SEED)
+                         n_steps=_DDIM_STEPS, samples=_SAMPLES, seed=_SEED, mix=_state["mix"])
     mask = cond_blend_mask(cond) if _state["blend"] else None
+    if mask is not None and _GATE > 0:
+        cov = reference_mask(batch, 0).mean(dim=(1, 2, 3)).to(mask.device)
+        mask = mask * (cov > _GATE).to(mask.dtype)[:, None, None, None]
     return to_reflectance(x0_pred, batch, stats, residual, mask=mask).cpu().numpy()

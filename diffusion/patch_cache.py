@@ -22,6 +22,23 @@ def _identity(x):
     return x
 
 
+class _Safe(Dataset):
+    """Returns {"error": ...} instead of raising, so one unreadable GeoTIFF (a disk read error,
+    a truncated download) skips that sample instead of ending the whole cache build."""
+
+    def __init__(self, ds):
+        self.ds = ds
+
+    def __len__(self):
+        return len(self.ds)
+
+    def __getitem__(self, i):
+        try:
+            return self.ds[i]
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:300]}"}
+
+
 def _paths(sample):
     return [str(p) for p in sample["input"].get("S2 path", [])]
 
@@ -39,6 +56,9 @@ class CachedDataset(Dataset):
         self.terrain = terrain and os.path.exists(os.path.join(root, "terrain.npy"))
         if terrain and not self.terrain:
             raise RuntimeError(f"{root} has no terrain.npy; build it with add_terrain()")
+        # samples the build could not read are left out
+        bad = set(self.meta.get("failed", []))
+        self.index = [i for i in range(self.meta["n"]) if i not in bad]
         self._arr = None
 
     @property
@@ -55,9 +75,10 @@ class CachedDataset(Dataset):
         return {**self.__dict__, "_arr": None}
 
     def __len__(self):
-        return self.meta["n"]
+        return len(self.index)
 
     def __getitem__(self, i):
+        i = self.index[i]
         H, W = self.meta["H"], self.meta["W"]
         win = (slice(None), slice(None))
         if self.crop and (H > self.crop or W > self.crop):
@@ -152,6 +173,22 @@ def add_masks(root, cloud_masks="cloud_cloudshadow_mask"):
     os.replace(tmp, path)
 
 
+def find_cache(cache_dir, split, region, input_t=3, cloud_masks="cloud_cloudshadow_mask"):
+    """Path of the finished cache of this split and region, or None. Lets training and evaluation
+    run after the raw GeoTIFFs are deleted: the UnCRtainTS loader lists the raw folders when it is
+    built, so it must not be constructed when a cache exists. The newest finished one wins."""
+    import glob
+    hits = []
+    for root in glob.glob(os.path.join(cache_dir, f"{split}_{region}_t{input_t}_{cloud_masks}_n*")):
+        try:
+            with open(os.path.join(root, "meta.json")) as f:
+                if json.load(f).get("complete"):
+                    hits.append((os.path.getmtime(os.path.join(root, "meta.json")), root))
+        except (OSError, ValueError):
+            pass
+    return max(hits)[1] if hits else None
+
+
 def _complete(root, n):
     try:
         with open(os.path.join(root, "meta.json")) as f:
@@ -167,7 +204,8 @@ def cached(ds, root, num_workers=4, crop=0, terrain_dir=None, cloud_masks="cloud
     if _complete(root, n):
         cds = CachedDataset(root)
         # cheap check that the cache belongs to this dataset (same ROIs, same frame choice)
-        if cds.meta["paths"] and _paths(ds[0]) != cds.meta["paths"][0]:
+        i0 = cds.index[0] if cds.index else None
+        if i0 is not None and cds.meta["paths"][i0] and _paths(ds[i0]) != cds.meta["paths"][i0]:
             raise RuntimeError(f"{root} was built from a different dataset; delete it to rebuild")
         print(f"patch cache: {n} samples from {root}", flush=True)
         return _finish(root, crop, terrain_dir, cloud_masks)
@@ -198,18 +236,27 @@ def cached(ds, root, num_workers=4, crop=0, terrain_dir=None, cloud_masks="cloud
             arr[k] = np.load(path, mmap_mode="r+")
         else:
             arr[k] = np.lib.format.open_memmap(path, mode="w+", dtype=dtypes[k], shape=shape)
+    failed_path = os.path.join(root, "failed.npy")
+    # delete failed.npy to retry those samples (e.g. after re-downloading the bad files)
+    failed = np.load(failed_path) if os.path.exists(failed_path) else np.zeros(n, dtype=bool)
     paths_path = os.path.join(root, "paths.json")
     paths = json.load(open(paths_path)) if os.path.exists(paths_path) else [[] for _ in range(n)]
 
-    todo = [int(i) for i in np.flatnonzero(~done)]
+    todo = [int(i) for i in np.flatnonzero(~done & ~failed)]
     gb = sum(math.prod(s) * np.dtype(dtypes[k]).itemsize for k, s in shapes.items()) / 1e9
     print(f"patch cache: writing {len(todo)} of {n} samples to {root} ({gb:.1f} GB in total)",
           flush=True)
 
-    loader = DataLoader(torch.utils.data.Subset(ds, todo), batch_size=None, shuffle=False,
+    loader = DataLoader(torch.utils.data.Subset(_Safe(ds), todo), batch_size=None, shuffle=False,
                         num_workers=num_workers, collate_fn=_identity)
     t0 = time.time()
     for j, (i, s) in enumerate(zip(todo, loader)):
+        if "error" in s:
+            failed[i] = True
+            print(f"  [patch_cache] sample {i} skipped: {s['error']}", flush=True)
+            with open(os.path.join(root, "failed.log"), "a") as f:
+                f.write(f"{i}\t{s['error']}\n")
+            continue
         inp = s["input"]
         arr["s2"][i] = np.stack([np.asarray(f) for f in inp["S2"]])
         if has_s1:
@@ -224,6 +271,7 @@ def cached(ds, root, num_workers=4, crop=0, terrain_dir=None, cloud_masks="cloud
             for a in arr.values():
                 a.flush()
             np.save(done_path, done)
+            np.save(failed_path, failed)
             with open(paths_path, "w") as f:
                 json.dump(paths, f)
             el = time.time() - t0
@@ -234,11 +282,16 @@ def cached(ds, root, num_workers=4, crop=0, terrain_dir=None, cloud_masks="cloud
         a.flush()
     del arr
     np.save(done_path, done)
+    np.save(failed_path, failed)
     with open(os.path.join(root, "meta.json"), "w") as f:
         json.dump({"n": n, "T": T, "C": C, "H": H, "W": W, "has_s1": bool(has_s1),
-                   "complete": bool(done.all()), "paths": paths}, f)
-    if not done.all():
-        print(f"[patch_cache] {int((~done).sum())} samples missing in {root}", file=sys.stderr)
+                   "complete": bool((done | failed).all()),
+                   "failed": [int(i) for i in np.flatnonzero(failed)], "paths": paths}, f)
+    if failed.any():
+        print(f"[patch_cache] {int(failed.sum())} unreadable samples left out of {root} "
+              f"(see failed.log)", file=sys.stderr)
+    if not (done | failed).all():
+        print(f"[patch_cache] {int((~done & ~failed).sum())} samples missing in {root}", file=sys.stderr)
     return _finish(root, crop, terrain_dir, cloud_masks)
 
 

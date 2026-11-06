@@ -119,8 +119,21 @@ def _coverage_maps(coverage_list, H, W):
 _terrain_misses = []
 
 
+MIX_EXTRA = 14          # conditioning channels the mixture adds: composite residual (13) + unfilled flag
+MIX_HEADS = 3           # output channels beyond the 13 bands: logits for copy / composite / network
+
+
+def mix_output(raw, cond):
+    """Per-pixel mixture of three candidates for the standardised residual: the reference frame
+    (residual 0), the temporal composite (read from cond) and the network's own estimate.
+    raw (B, 13+3, H, W): the 13 bands, then one logit per candidate."""
+    comp = cond[:, -(1 + 1 + 13):-2]
+    w = torch.softmax(raw[:, 13:13 + MIX_HEADS].float(), dim=1)
+    return w[:, 1:2] * comp + w[:, 2:3] * raw[:, :13].float()
+
+
 def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3, residual=False,
-                       cond_stats=None, masks=False, mask_dilate=0):
+                       cond_stats=None, masks=False, mask_dilate=0, mix=False):
     """stats: (2, 13) per-band mean/std of the target from band_stats(); without it the old
     [-1, 1] mapping is used, which only works for data that actually fills [0, 1] (the mock dataset).
     cond_stats: reflectance stats for the input frames. In residual mode stats describe residuals
@@ -168,7 +181,14 @@ def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3, re
         m = input_masks(batch)
         if m is None:
             raise RuntimeError("masks=True but the batch has no input masks (rebuild the patch cache)")
-        parts += [m, reference_mask(batch, mask_dilate)]
+        parts += [m]
+        if mix:
+            if not residual or stats is None:
+                raise RuntimeError("mix needs the residual target and band statistics")
+            from composite import composite
+            comp, left = composite(batch, max(mask_dilate, 0))
+            parts += [normalise(comp - reference_frame(batch), stats), left]
+        parts += [reference_mask(batch, mask_dilate)]
     cond = torch.cat(parts, dim=1)
     target = _stack_frames(batch["target"]["S2"])
     if residual:
@@ -210,26 +230,26 @@ class Prepare:
     the loader workers instead of the training process."""
 
     def __init__(self, stats, cond_stats=None, residual=False, terrain_cache=None, crop=0, augment=True,
-                 masks=False, mask_dilate=0):
+                 masks=False, mask_dilate=0, mix=False):
         self.stats, self.cond_stats, self.residual = stats, cond_stats, residual
         self.terrain_cache, self.crop, self.augment = terrain_cache, crop, augment
-        self.masks, self.mask_dilate = masks, mask_dilate
+        self.masks, self.mask_dilate, self.mix = masks, mask_dilate, mix
 
     def __call__(self, samples):
         batch = torch.utils.data.default_collate(samples)
         x0, cond = build_conditioning(batch, self.terrain_cache, self.stats, residual=self.residual,
                                       cond_stats=self.cond_stats, masks=self.masks,
-                                      mask_dilate=self.mask_dilate)
+                                      mask_dilate=self.mask_dilate, mix=self.mix)
         x0, cond = random_crop(x0, cond, self.crop)
         if self.augment:
             x0, cond = augment(x0, cond)
         return x0, cond
 
 
-def cond_channels(T=3, masks=False):
+def cond_channels(T=3, masks=False, mix=False):
     """S2 frames + coverage maps + SAR frames + (3 terrain covariates + 1 validity flag)
     [+ T input cloud masks + the blend mask]."""
-    return T * S2_BANDS + T + T * 2 + 4 + ((T + 1) if masks else 0)
+    return T * S2_BANDS + T + T * 2 + 4 + ((T + 1) if masks else 0) + (MIX_EXTRA if (masks and mix) else 0)
 
 
 def cond_blend_mask(cond):

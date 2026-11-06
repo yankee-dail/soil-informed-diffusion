@@ -3,19 +3,20 @@ from __future__ import annotations
 
 import torch
 
-from data import blend, denormalise, reference_frame, unscale
+from data import blend, denormalise, mix_output, reference_frame, unscale
 
 
 @torch.no_grad()
 def predict_x0(net, diffusion, cond, out_ch=13, objective="diffusion", pred="eps", n_steps=50,
-               samples=1, seed=None):
+               samples=1, seed=None, mix=False):
     """Standardised x0 estimate (B, out_ch, H, W); diffusion estimates are averaged over samples."""
     shape = (cond.shape[0], out_ch, cond.shape[2], cond.shape[3])
     use_amp = cond.device.type == "cuda"
     if objective == "regression":
         t = torch.zeros(shape[0], dtype=torch.long, device=cond.device)
         with torch.amp.autocast("cuda", enabled=use_amp):
-            return net(torch.zeros(shape, device=cond.device), cond, t).float()
+            raw = net(torch.zeros(shape, device=cond.device), cond, t).float()
+        return mix_output(raw, cond) if mix else raw
     acc = None
     for k in range(samples):
         if seed is not None:

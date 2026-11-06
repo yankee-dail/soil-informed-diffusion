@@ -7,7 +7,15 @@
 | U-TAE | 0.051 | 27.05 | 0.849 | 11.649 |
 | UnCRtainTS | 0.051 | 27.84 | 0.866 | 10.160 |
 | least_cloudy (ours, n=508) | 0.041 | 52.79 | 0.895 | 5.763 |
-| my_adapter:predict (ours, n=508) | 0.045 | 27.76 | 0.886 | 7.093 |
-| my_adapter:predict (ours, n=508) | 0.050 | 26.87 | 0.869 | 7.159 |
+| regb_terrain (ours, n=508) | 0.042 | 29.15 | 0.887 | 5.946 |
+| regb_noterrain (ours, n=508) | 0.042 | 29.13 | 0.886 | 6.082 |
+
+Without the 60 patches whose target is one of the input frames (least_cloudy is exact there):
+
+| Method | n | RMSE | PSNR, dB | SSIM | SAM, deg |
+|---|---|---|---|---|---|
+| least_cloudy | 448 | 0.047 | 27.71 | 0.881 | 6.534 |
+| regb_terrain | 448 | 0.046 | 27.70 | 0.874 | 6.652 |
+| regb_noterrain | 448 | 0.046 | 27.68 | 0.873 | 6.787 |
 
 REPRODUCTION CHECK (least_cloudy vs published): DEVIATES in RMSE, SSIM, SAM

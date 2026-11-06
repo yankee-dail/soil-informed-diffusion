@@ -51,7 +51,8 @@ def psnr(r):
 
 def load(path, device):
     ck = torch.load(path, map_location=device, weights_only=False)
-    net = UNet(cond_ch=ck["cond_ch"], base=ck.get("base_ch", 48)).to(device)
+    net = UNet(cond_ch=ck["cond_ch"], base=ck.get("base_ch", 48),
+               out_ch=16 if ck.get("mix") else 13, x_ch=13).to(device)
     net.load_state_dict(ck["ema"] if ck.get("ema") else ck["net"])
     net.eval()
     return SimpleNamespace(
@@ -60,7 +61,7 @@ def load(path, device):
         residual=ck.get("target_mode", "absolute") == "residual",
         objective=ck.get("objective", "diffusion"), pred=ck.get("pred", "eps"),
         terrain=ck.get("train_terrain", True), blend=bool(ck.get("blend", 0)),
-        mask_dilate=ck.get("mask_dilate", 0))
+        mask_dilate=ck.get("mask_dilate", 0), mix=bool(ck.get("mix", 0)))
 
 
 def name_of(path):
@@ -126,9 +127,9 @@ def main():
         for name, M in models.items():
             b = batch if M.terrain else without_terrain(batch)
             _, cond = build_conditioning(b, None, M.stats, residual=M.residual, cond_stats=M.cond_stats,
-                                         masks=M.blend, mask_dilate=M.mask_dilate)
+                                         masks=M.blend, mask_dilate=M.mask_dilate, mix=M.mix)
             x0 = predict_x0(M.net, M.diffusion, cond.to(device), objective=M.objective, pred=M.pred,
-                            n_steps=a.steps, seed=1234)
+                            n_steps=a.steps, seed=1234, mix=M.mix)
             pred = to_reflectance(x0, batch, M.stats, M.residual)
             cols[name] = rmse(pred, tgt)
             cols[f"{name}_cloudy"] = rmse(pred, tgt, m0)

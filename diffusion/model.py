@@ -74,12 +74,13 @@ class Up(nn.Module):
 
 
 class UNet(nn.Module):
-    def __init__(self, cond_ch: int, out_ch: int = S2_BANDS, base: int = 48, mults=(1, 2, 3, 4)):
+    def __init__(self, cond_ch: int, out_ch: int = S2_BANDS, base: int = 48, mults=(1, 2, 3, 4),
+                 x_ch=None):
         super().__init__()
         temb_dim = base * 4
         self.temb_mlp = nn.Sequential(nn.Linear(base, temb_dim), nn.SiLU(), nn.Linear(temb_dim, temb_dim))
         self.base = base
-        in_ch = out_ch + cond_ch
+        in_ch = (x_ch or out_ch) + cond_ch   # x_ch: channels of x_t when out_ch carries extra heads
         self.in_conv = nn.Conv2d(in_ch, base, 3, padding=1)
 
         chs = [base * m for m in mults]
