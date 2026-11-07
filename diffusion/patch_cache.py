@@ -45,10 +45,25 @@ def _paths(sample):
 
 class CachedDataset(Dataset):
     """crop: random square crop of every array, taken here so only that window is read from disk.
-    terrain: also serve the covariates (added by add_terrain) as inp["terrain"] (4, h, w)."""
+    terrain: also serve the covariates (added by add_terrain) as inp["terrain"] (4, h, w).
+    protocol: "cache" (the target the cache was built with) or "official" (the UnCRtainTS test
+    protocol, added by official_protocol.py: s2cloudless-chosen target, and the s2cloudless input
+    coverage as inp["coverage_baseline"] for the least_cloudy baseline). The model's own inputs,
+    including inp["coverage"], are the same under both."""
 
-    def __init__(self, root, crop=0, terrain=False):
+    def __init__(self, root, crop=0, terrain=False, protocol="cache", base=False):
         self.root = root
+        # base: also serve a base prediction (unc_pred.npy, one row per served patch, written by
+        # unc_headroom.py) as inp["base"]; residual models then correct it instead of the least
+        # cloudy frame
+        self.base = bool(base)
+        if self.base and not os.path.exists(os.path.join(root, "unc_pred.npy")):
+            raise RuntimeError(f"{root} has no unc_pred.npy (run unc_headroom.py and move its predictions there)")
+        if protocol not in ("cache", "official"):
+            raise ValueError(f"unknown protocol {protocol}")
+        if protocol == "official" and not os.path.exists(os.path.join(root, "target_official.npy")):
+            raise RuntimeError(f"{root} has no target_official.npy; run official_protocol.py first")
+        self.protocol = protocol
         self.masks = os.path.exists(os.path.join(root, "masks.npy"))
         with open(os.path.join(root, "meta.json")) as f:
             self.meta = json.load(f)
@@ -69,6 +84,13 @@ class CachedDataset(Dataset):
             keys = (("s2", "s1", "target", "coverage") + (("terrain",) if self.terrain else ())
                     + (("masks",) if self.masks else ()))
             self._arr = {k: np.load(os.path.join(self.root, f"{k}.npy"), mmap_mode="r") for k in keys}
+            if getattr(self, "protocol", "cache") == "official":
+                self._arr["target"] = np.load(os.path.join(self.root, "target_official.npy"), mmap_mode="r")
+                self._arr["coverage_baseline"] = np.load(os.path.join(self.root, "coverage_official.npy"))
+            if getattr(self, "base", False):
+                self._arr["base"] = np.load(os.path.join(self.root, "unc_pred.npy"), mmap_mode="r")
+                if len(self._arr["base"]) != len(self.index):
+                    raise RuntimeError(f"{self.root}: unc_pred.npy has {len(self._arr['base'])} rows, the cache serves {len(self.index)}")
         return self._arr
 
     def __getstate__(self):
@@ -78,7 +100,7 @@ class CachedDataset(Dataset):
         return len(self.index)
 
     def __getitem__(self, i):
-        i = self.index[i]
+        pos, i = i, self.index[i]
         H, W = self.meta["H"], self.meta["W"]
         win = (slice(None), slice(None))
         if self.crop and (H > self.crop or W > self.crop):
@@ -89,6 +111,10 @@ class CachedDataset(Dataset):
         T = s2.shape[0]
         inp = {"S2": [s2[t].astype(np.float32) for t in range(T)],
                "coverage": [float(c) for c in self.arr["coverage"][i]]}
+        if "base" in self.arr:
+            inp["base"] = self.arr["base"][pos][(..., *win)].astype(np.float32)
+        if "coverage_baseline" in self.arr:
+            inp["coverage_baseline"] = [float(c) for c in self.arr["coverage_baseline"][i]]
         if self.meta["has_s1"]:
             s1 = self.arr["s1"][i][(..., *win)]
             inp["S1"] = [s1[t].astype(np.float32) for t in range(T)]
@@ -295,9 +321,9 @@ def cached(ds, root, num_workers=4, crop=0, terrain_dir=None, cloud_masks="cloud
     return _finish(root, crop, terrain_dir, cloud_masks)
 
 
-def _finish(root, crop, terrain_dir, cloud_masks="cloud_cloudshadow_mask"):
+def _finish(root, crop, terrain_dir, cloud_masks="cloud_cloudshadow_mask", base=False):
     if not os.path.exists(os.path.join(root, "masks.npy")):
         add_masks(root, cloud_masks)
     if terrain_dir:
         add_terrain(root, terrain_dir)
-    return CachedDataset(root, crop=crop, terrain=bool(terrain_dir))
+    return CachedDataset(root, crop=crop, terrain=bool(terrain_dir), base=base)

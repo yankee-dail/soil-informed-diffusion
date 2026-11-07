@@ -9,7 +9,7 @@ sys.path.insert(0, HERE)
 
 from model import UNet
 from gaussian_diffusion import GaussianDiffusion
-from data import build_conditioning, cond_blend_mask, reference_mask
+from data import build_conditioning, cond_blend_mask, copy_clear, reference_mask
 from inference import predict_x0, to_reflectance
 try:
     from terrain import TerrainCache
@@ -25,6 +25,8 @@ _SEED = int(os.environ.get("DIFF_SEED", "1234"))
 # unchanged (the model is worse than copying on nearly clear patches). 0 = off.
 _GATE = float(os.environ.get("DIFF_GATE", "0"))
 _USE_EMA = os.environ.get("DIFF_EMA", "1") != "0"
+# copy rule: where an input is clear (coverage <= this), output it unchanged. < 0 = off.
+_COPY = float(os.environ.get("DIFF_COPY_CLEAR", "-1"))
 
 _device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 _state = {"net": None, "diffusion": None, "terrain_cache": None}
@@ -53,6 +55,7 @@ def _lazy_load():
     _state["mask_dilate"] = ck.get("mask_dilate", 0)
     _state["mix"] = bool(ck.get("mix", 0))
     _state["shift"] = bool(ck.get("shift", 0))
+    _state["base"] = bool(ck.get("base", 0))
     if _state["band_stats"] is None:
         print("[my_adapter] WARNING: checkpoint has no band_stats; falling back to [-1, 1]",
               file=sys.stderr)
@@ -64,7 +67,7 @@ def _lazy_load():
           f"ddim_steps={_DDIM_STEPS}, terrain={'on' if _state['terrain_cache'] else 'off'}, "
           f"weights={which}, samples={_SAMPLES}, "
           f"target={ck.get('target_mode', 'absolute')}, objective={_state['objective']}, "
-          f"pred={_state['pred']}, blend={_state['blend']} (dilate {_state['mask_dilate']}), mix={_state['mix']}, shift={_state['shift']}, gate={_GATE}",
+          f"pred={_state['pred']}, blend={_state['blend']} (dilate {_state['mask_dilate']}), mix={_state['mix']}, shift={_state['shift']}, base={_state['base']}, gate={_GATE}, copy_clear={_COPY}",
           file=sys.stderr)
 
 
@@ -74,6 +77,8 @@ def predict(batch):
     net, diffusion = _state["net"], _state["diffusion"]
     stats = _state["band_stats"]
     residual = _state["residual"]
+    if _state["base"] and "base" not in batch["input"]:
+        raise RuntimeError("this checkpoint corrects a base prediction: evaluate with --base_pred")
     x0, cond = build_conditioning(batch, _state["terrain_cache"], stats, residual=residual,
                                   cond_stats=_state["cond_stats"], masks=_state["blend"],
                                   mask_dilate=_state["mask_dilate"], mix=_state["mix"])
@@ -85,4 +90,5 @@ def predict(batch):
     if mask is not None and _GATE > 0:
         cov = reference_mask(batch, 0).mean(dim=(1, 2, 3)).to(mask.device)
         mask = mask * (cov > _GATE).to(mask.dtype)[:, None, None, None]
-    return to_reflectance(x0_pred, batch, stats, residual, mask=mask).cpu().numpy()
+    out = to_reflectance(x0_pred, batch, stats, residual, mask=mask).cpu().numpy()
+    return copy_clear(out, batch, _COPY) if _COPY >= 0 else out

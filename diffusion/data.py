@@ -66,7 +66,10 @@ def reference_index(batch):
 
 
 def reference_frame(batch):
-    """The least cloudy input frame, (B, 13, H, W), used as the basis in residual mode."""
+    """The least cloudy input frame, (B, 13, H, W), used as the basis in residual mode; or, when the
+    batch carries a base prediction (inp["base"], e.g. UnCRtainTS), that prediction."""
+    if "base" in batch["input"]:
+        return torch.as_tensor(batch["input"]["base"], dtype=torch.float32)
     frames = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in batch["input"]["S2"]], dim=1)
     return frames[torch.arange(frames.shape[0]), reference_index(batch)]
 
@@ -177,6 +180,8 @@ def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3, re
     S2 = normalise(S2, in_stats) if in_stats is not None else scale_to_pm1(S2)
     S1 = scale_to_pm1(S1)
     parts = [S2, cov, S1, terr]
+    if "base" in inp:
+        parts += [normalise(torch.as_tensor(inp["base"], dtype=torch.float32), in_stats)]
     if masks:
         m = input_masks(batch)
         if m is None:
@@ -303,10 +308,26 @@ class Prepare:
         return x0, cond
 
 
-def cond_channels(T=3, masks=False, mix=False):
+def cond_channels(T=3, masks=False, mix=False, base=False):
     """S2 frames + coverage maps + SAR frames + (3 terrain covariates + 1 validity flag)
     [+ T input cloud masks + the blend mask]."""
-    return T * S2_BANDS + T + T * 2 + 4 + ((T + 1) if masks else 0) + (MIX_EXTRA if (masks and mix) else 0)
+    return (T * S2_BANDS + T + T * 2 + 4 + (S2_BANDS if base else 0) + ((T + 1) if masks else 0)
+            + (MIX_EXTRA if (masks and mix) else 0))
+
+
+def copy_clear(pred, batch, thr=0.0):
+    """Copy rule: where an input frame is clear (official s2cloudless coverage when the batch has it,
+    else our own) at most thr, return that frame instead of pred. pred: numpy (B, 13, H, W)."""
+    import numpy as np
+    key = "coverage_baseline" if "coverage_baseline" in batch["input"] else "coverage"
+    cov = torch.stack([torch.as_tensor(c, dtype=torch.float32) for c in batch["input"][key]], 1)
+    best = cov.argmin(1)
+    frames = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in batch["input"]["S2"]], 1)
+    out = np.array(pred, copy=True)
+    for b in range(out.shape[0]):
+        if float(cov[b, best[b]]) <= thr:
+            out[b] = frames[b, best[b]].numpy()
+    return out
 
 
 def cond_blend_mask(cond):

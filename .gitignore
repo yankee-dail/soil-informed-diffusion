@@ -10,3 +10,6 @@ logs/
 results_broken/
 patch_cache/
 diffusion/band_stats_*.pt
+
+# UnCRtainTS clone that lives inside the repo folder
+~/

@@ -32,7 +32,9 @@ from metrics import img_metrics_batch, Meter
 def least_cloudy(batch):
     """Copy the input frame with the lowest cloud coverage (the 'least cloudy' baseline of the paper)."""
     frames = torch.stack(batch["input"]["S2"], 1)
-    cov = torch.stack([torch.as_tensor(c) for c in batch["input"]["coverage"]], 1).float()
+    # under the official protocol the baseline ranks the inputs by the official (s2cloudless) coverage
+    key = "coverage_baseline" if "coverage_baseline" in batch["input"] else "coverage"
+    cov = torch.stack([torch.as_tensor(c) for c in batch["input"][key]], 1).float()
     best = cov.argmin(1)
     return frames[torch.arange(frames.shape[0]), best].numpy()
 
@@ -76,8 +78,10 @@ def build_datasets(a):
             from patch_cache import cached, find_cache, CachedDataset
             root = find_cache(a.cache_dir, "test", r, a.input_t, a.cloud_masks)
             if root:  # no raw data needed
-                out.append((r, CachedDataset(root)))
+                out.append((r, CachedDataset(root, protocol=a.protocol, base=bool(a.base_pred))))
                 continue
+        if a.protocol != "cache":
+            raise SystemExit(f"--protocol {a.protocol} needs a test cache for {r} (run official_protocol.py)")
         ds = build_dataset(a, r)
         if a.cache_dir and not a.dry_run:
             root = os.path.join(a.cache_dir, f"test_{r}_t{a.input_t}_{a.cloud_masks}_n{len(ds)}")
@@ -108,6 +112,12 @@ def main():
     ap.add_argument("--metrics_device", default="auto",
                     help="where SSIM is computed: auto (cuda if available), cuda, cpu (torch) or numpy; "
                          "same values to within float rounding, cuda is much faster")
+    ap.add_argument("--protocol", default="cache", choices=["cache", "official"],
+                    help="target dates: as the cache was built (cloud_cloudshadow_mask), or the official "
+                         "UnCRtainTS test protocol (s2cloudless, precomputed statistics; see "
+                         "diffusion/official_protocol.py)")
+    ap.add_argument("--base_pred", type=int, default=0,
+                    help="1: serve the stored base prediction (unc_pred.npy in the cache) as input['base']")
     a = ap.parse_args()
     mdev = a.metrics_device
     if mdev == "auto":
@@ -139,7 +149,7 @@ def main():
                 break
         if a.max_samples and n >= a.max_samples:
             break
-    res = {"model": a.model, "region": a.region, "n_samples": n, "input_t": a.input_t,
+    res = {"model": a.model, "region": a.region, "protocol": a.protocol, "n_samples": n, "input_t": a.input_t,
            "metrics": meter.value(), "n_identical": n_ident,
            "metrics_excl_identical": meter_ex.value() if n > n_ident else None,
            "per_region": {r: m.value() for r, m in per_region.items()},

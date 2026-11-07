@@ -75,7 +75,7 @@ def without_terrain(batch):
 
 def dataset(a):
     if a.cache:
-        return CachedDataset(a.cache, terrain=bool(a.terrain_dir))
+        return CachedDataset(a.cache, terrain=bool(a.terrain_dir), protocol=a.protocol)
     from train import build_dataset, _cache_name
     ns = SimpleNamespace(dry_run=False, repo=a.repo, root=a.root, region=a.region,
                          input_t=a.input_t, cloud_masks=a.cloud_masks, patch=0)
@@ -88,6 +88,9 @@ def dataset(a):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", default=None, help="an existing patch cache directory")
+    ap.add_argument("--protocol", default="cache", choices=["cache", "official"],
+                    help="official: UnCRtainTS test targets; least_cloudy then ranks the inputs by the "
+                         "official s2cloudless coverage (lc_ownref: by our own masks)")
     ap.add_argument("--split", default="test")
     ap.add_argument("--repo", default="~/UnCRtainTS")
     ap.add_argument("--root", default="")
@@ -120,6 +123,11 @@ def main():
         m0 = reference_mask(batch).to(device)
         cols = {"coverage": m0.mean(dim=(1, 2, 3)), "least_cloudy": rmse(ref, tgt),
                 "lc_clear": rmse(ref, tgt, 1 - m0), "lc_cloudy": rmse(ref, tgt, m0)}
+        if "coverage_baseline" in batch["input"]:
+            # official protocol: the baseline picks its frame by the official coverage
+            base = reference_frame({"input": {**batch["input"], "coverage": batch["input"]["coverage_baseline"]}})
+            cols["lc_ownref"] = cols["least_cloudy"]
+            cols["least_cloudy"] = rmse(base.to(device).clamp(0, 1), tgt)
         masks = {d: reference_mask(batch, d).to(device) for d in dil}
         for d, m in masks.items():
             cols[f"oracle_d{d}"] = rmse(blend(tgt, ref, m), tgt)

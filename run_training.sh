@@ -147,8 +147,8 @@ if has download; then
       name="${mod}_${REGION}${suffix}"
       pats=(); want=()
       for r in $rois; do
-        if [[ "$r" == all ]]; then pats=("*"); want=(all); break; fi
         [[ -f "$DATA_DIR/.${name}.${r//\//_}.done" ]] && continue
+        if [[ "$r" == all ]]; then pats=("*"); want=(all); break; fi
         pats+=("*/$r/*"); want+=("$r")
       done
       if [[ ${#want[@]} -eq 0 ]]; then echo "skip $name (all requested ROIs already present)"; continue; fi
