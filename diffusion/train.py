@@ -181,7 +181,9 @@ def region_datasets(a, split, crop=0):
         root = find_cache(a.cache_dir, split, r, a.input_t, a.cloud_masks) if a.cache_dir else None
         if root and not a.rebuild_cache:
             # no raw data needed: the loader would list folders that may have been deleted
-            ds = _finish(root, crop, a.terrain_cache, a.cloud_masks, base=bool(a.base))
+            ds = _finish(root, crop, a.terrain_cache, a.cloud_masks, base=(a.base_file if a.base else False), s2c=bool(a.s2c),
+                         target_rule=a.target_rule if split == "train" else "cache",
+                         protocol=a.val_protocol if split == "val" else "cache")
             print(f"{split}: {len(ds)} patches from {r} (cache {os.path.basename(root)})", flush=True)
             out.append(ds)
             continue
@@ -255,10 +257,21 @@ def main():
                     help="1 (needs --blend 1, regression, residual): the network also outputs per-pixel "
                          "weights over copy / temporal composite / its own estimate. Starting from a "
                          "checkpoint without it (--resume --reset_epochs) adapts the weights.")
+    ap.add_argument("--base_file", default="unc_pred.npy",
+                    help="with --base: the base prediction file in each cache (unc_pred_ens.npy: the UnCRtainTS 5-model ensemble)")
     ap.add_argument("--base", type=int, default=0,
                     help="1 (needs --target residual): correct a base prediction stored in the caches "
                          "(unc_pred.npy, e.g. UnCRtainTS) instead of the least cloudy frame; the base is "
                          "also given to the network as 13 extra input channels")
+    ap.add_argument("--s2c", type=int, default=0,
+                    help="1: give the network our own s2cloudless masks of the inputs (masks_s2c.npy in the "
+                         "caches, from s2cloudless_cache.py) as T extra channels")
+    ap.add_argument("--target_rule", default="cache", choices=["cache", "s2c_clear"],
+                    help="training target: as cached, or s2c_clear: an input frame with s2cloudless "
+                         "coverage 0 is the target (how the official test protocol picks it)")
+    ap.add_argument("--val_protocol", default="cache", choices=["cache", "official"],
+                    help="validation targets: as cached, or the official protocol (official_protocol.py "
+                         "--split val), so checkpoints are selected on the protocol they are tested on")
     ap.add_argument("--shift", type=int, default=0,
                     help="1 (needs --blend 1, regression, residual): also predict one offset per band for "
                          "the whole patch, applied to the clear pixels that blending otherwise copies; "
@@ -312,6 +325,8 @@ def main():
             a.reset_epochs = True      # adapting a checkpoint that has no mixture heads: a new run
         if ck_preview.get("base"):
             a.base = 1
+        if ck_preview.get("s2c"):
+            a.s2c = 1
         if ck_preview.get("shift"):
             a.shift = 1
         elif a.shift:
@@ -323,6 +338,8 @@ def main():
     if a.shift and a.mix:
         raise SystemExit("--shift and --mix are not combined")
 
+    if a.target_rule != "cache" and not a.cache_dir:
+        raise SystemExit("--target_rule needs --cache_dir")
     if a.base and a.target != "residual":
         raise SystemExit("--base needs --target residual")
     if a.stats_cache is None:
@@ -331,7 +348,8 @@ def main():
     print("device:", device, "seed:", a.seed, "target:", a.target, "objective:", a.objective,
           "pred:", a.pred, "loss:", a.loss_weight, "clouds:", a.cloud_masks,
           "blend:", f"{a.blend} (dilate {a.mask_dilate})", "mix:", a.mix,
-          "mask_noise:", a.mask_noise, "grad_loss:", a.grad_loss, "shift:", a.shift, "base:", a.base)
+          "mask_noise:", a.mask_noise, "grad_loss:", a.grad_loss, "shift:", a.shift, "base:", a.base,
+          "s2c:", a.s2c, "target_rule:", a.target_rule, "val_protocol:", a.val_protocol)
     os.makedirs(a.out, exist_ok=True)
 
     train_workers = 0 if a.dry_run else a.num_workers
@@ -378,7 +396,7 @@ def main():
                            mask_noise=a.mask_noise if a.blend else 0.0),
     )
 
-    cch = cond_channels(a.input_t, masks=bool(a.blend), mix=bool(a.mix), base=bool(a.base))
+    cch = cond_channels(a.input_t, masks=bool(a.blend), mix=bool(a.mix), base=bool(a.base), s2c=bool(a.s2c))
     extra_out = MIX_HEADS if a.mix else (SHIFT_HEADS if a.shift else 0)
     net = UNet(cond_ch=cch, base=a.base_ch, out_ch=13 + extra_out, x_ch=13).to(device)
     diffusion = GaussianDiffusion(T=a.diffusion_steps, device=device)
@@ -503,7 +521,8 @@ def main():
                     "target_mode": a.target, "loss_weight": a.loss_weight,
                     "objective": a.objective, "pred": a.pred,
                     "blend": int(a.blend), "mask_dilate": a.mask_dilate, "mix": int(a.mix),
-                    "mask_noise": a.mask_noise, "grad_loss": a.grad_loss, "shift": int(a.shift), "base": int(a.base),
+                    "mask_noise": a.mask_noise, "grad_loss": a.grad_loss, "shift": int(a.shift), "base": int(a.base), "base_file": a.base_file,
+                    "s2c": int(a.s2c), "target_rule": a.target_rule, "val_protocol": a.val_protocol,
                     "ema": ema.state_dict() if ema is not None else None,
                     "val": val, "val_rmse": rmse, "best_val": best_val}, ck_path)
         if score is not None:

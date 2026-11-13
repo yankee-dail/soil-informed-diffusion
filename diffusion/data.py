@@ -182,6 +182,10 @@ def build_conditioning(batch, terrain_cache=None, stats=None, n_terrain_ch=3, re
     parts = [S2, cov, S1, terr]
     if "base" in inp:
         parts += [normalise(torch.as_tensor(inp["base"], dtype=torch.float32), in_stats)]
+    if "masks_s2c" in inp:
+        # our own s2cloudless masks of the inputs (patch cache with s2c=True): an all-clear frame is
+        # the official target, so the model needs them to know when to leave a frame as it is
+        parts += [torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in inp["masks_s2c"]], dim=1)]
     if masks:
         m = input_masks(batch)
         if m is None:
@@ -308,18 +312,19 @@ class Prepare:
         return x0, cond
 
 
-def cond_channels(T=3, masks=False, mix=False, base=False):
+def cond_channels(T=3, masks=False, mix=False, base=False, s2c=False):
     """S2 frames + coverage maps + SAR frames + (3 terrain covariates + 1 validity flag)
-    [+ T input cloud masks + the blend mask]."""
-    return (T * S2_BANDS + T + T * 2 + 4 + (S2_BANDS if base else 0) + ((T + 1) if masks else 0)
+    [+ base prediction] [+ T s2cloudless masks] [+ T input cloud masks + the blend mask]."""
+    return (T * S2_BANDS + T + T * 2 + 4 + (S2_BANDS if base else 0) + (T if s2c else 0) + ((T + 1) if masks else 0)
             + (MIX_EXTRA if (masks and mix) else 0))
 
 
 def copy_clear(pred, batch, thr=0.0):
-    """Copy rule: where an input frame is clear (official s2cloudless coverage when the batch has it,
-    else our own) at most thr, return that frame instead of pred. pred: numpy (B, 13, H, W)."""
+    """Copy rule: where an input frame is clear (our own s2cloudless coverage when the batch has it,
+    else the official precomputed s2cloudless coverage, else our cloud_cloudshadow coverage) at most
+    thr, return that frame (the earliest of ties) instead of pred. pred: numpy (B, 13, H, W)."""
     import numpy as np
-    key = "coverage_baseline" if "coverage_baseline" in batch["input"] else "coverage"
+    key = next(k for k in ("coverage_s2c", "coverage_baseline", "coverage") if k in batch["input"])
     cov = torch.stack([torch.as_tensor(c, dtype=torch.float32) for c in batch["input"][key]], 1)
     best = cov.argmin(1)
     frames = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in batch["input"]["S2"]], 1)

@@ -78,7 +78,7 @@ def build_datasets(a):
             from patch_cache import cached, find_cache, CachedDataset
             root = find_cache(a.cache_dir, "test", r, a.input_t, a.cloud_masks)
             if root:  # no raw data needed
-                out.append((r, CachedDataset(root, protocol=a.protocol, base=bool(a.base_pred))))
+                out.append((r, CachedDataset(root, protocol=a.protocol, base=(a.base_file if a.base_pred else False), s2c=bool(a.s2c))))
                 continue
         if a.protocol != "cache":
             raise SystemExit(f"--protocol {a.protocol} needs a test cache for {r} (run official_protocol.py)")
@@ -118,6 +118,11 @@ def main():
                          "diffusion/official_protocol.py)")
     ap.add_argument("--base_pred", type=int, default=0,
                     help="1: serve the stored base prediction (unc_pred.npy in the cache) as input['base']")
+    ap.add_argument("--base_file", default="unc_pred.npy",
+                    help="with --base_pred: which stored base (unc_pred_ens.npy: the UnCRtainTS 5-model ensemble mean)")
+    ap.add_argument("--s2c", type=int, default=0,
+                    help="1: serve our own s2cloudless masks/coverage of the inputs (s2cloudless_cache.py); "
+                         "needed by models trained with --s2c 1, and used by the copy rules")
     a = ap.parse_args()
     mdev = a.metrics_device
     if mdev == "auto":

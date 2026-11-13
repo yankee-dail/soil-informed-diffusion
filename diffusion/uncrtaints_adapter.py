@@ -28,6 +28,12 @@ _state = {}
 def _load():
     if _state:
         return
+    model, config = build(CKPT)
+    _state.update(model=model, config=config)
+
+
+def build(ckpt):
+    """(model, config) of one released checkpoint folder (conf.json + model.pth.tar)."""
     sys.path.insert(0, os.path.join(REPO, "model"))
     sys.path.insert(0, REPO)
     try:
@@ -40,13 +46,13 @@ def _load():
     from parse_args import create_parser
     from src import utils
     from src.model_utils import get_model
-    conf = json.load(open(os.path.join(CKPT, "conf.json")))
+    conf = json.load(open(os.path.join(ckpt, "conf.json")))
     parser = create_parser(mode="test")
     config = parser.parse_args([], namespace=argparse.Namespace(**conf))
     config.device = "cuda" if torch.cuda.is_available() else "cpu"
     config = utils.str2list(config, ["encoder_widths", "decoder_widths", "out_conv"])
     model = get_model(config).to(config.device)
-    ck = torch.load(os.path.join(CKPT, "model.pth.tar"), map_location=lambda storage, loc: storage,
+    ck = torch.load(os.path.join(ckpt, "model.pth.tar"), map_location=lambda storage, loc: storage,
                     weights_only=True)
     sd = ck["state_dict"]
     try:
@@ -59,10 +65,10 @@ def _load():
                for k, v in sd.items()}
         model.load_state_dict(ren, strict=True)
     model.eval()
-    _state.update(model=model, config=config)
     n = sum(p.numel() for p in model.netG.parameters() if p.requires_grad)
-    print(f"[uncrtaints_adapter] {config.model} from {CKPT}: {n} trainable parameters, "
+    print(f"[uncrtaints_adapter] {config.model} from {ckpt}: {n} trainable parameters, "
           f"scale_by={config.scale_by}, use_sar={config.use_sar}", file=sys.stderr)
+    return model, config
 
 
 def _days(date):
@@ -95,17 +101,27 @@ def predict_cached(batch):
 @torch.no_grad()
 def predict(batch):
     _load()
-    model, config = _state["model"], _state["config"]
+    return run(_state["model"], _state["config"], batch)
+
+
+@torch.no_grad()
+def run(model, config, batch, dates=None):
+    """The predicted mean (B, 13, H, W) of one model; dates (B, T) can be passed to reuse them."""
     dev = config.device
     s2 = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in batch["input"]["S2"]], 1)
     x = s2
     if config.use_sar:
         s1 = torch.stack([torch.as_tensor(f, dtype=torch.float32) for f in batch["input"]["S1"]], 1)
         x = torch.cat([s1, s2], dim=2)
-    # batch["input"]["S2 path"]: list over frames of lists over the batch (default_collate)
-    paths = batch["input"]["S2 path"]
-    B, T = s2.shape[:2]
-    dates = torch.tensor([_dates([paths[t][b] for t in range(T)]) for b in range(B)], dtype=torch.float32)
+    if dates is None:
+        dates = batch_dates(batch)
     out = model.netG(config.scale_by * x.to(dev), batch_positions=dates.to(dev))
     mean = out[:, :, :13] / config.scale_by
     return mean[:, 0].float().cpu().numpy()
+
+
+def batch_dates(batch):
+    """(B, T) input dates of a batch, as the model takes them."""
+    paths = batch["input"]["S2 path"]  # list over frames of lists over the batch (default_collate)
+    T, B = len(paths), len(paths[0])
+    return torch.tensor([_dates([paths[t][b] for t in range(T)]) for b in range(B)], dtype=torch.float32)

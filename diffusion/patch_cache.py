@@ -51,14 +51,27 @@ class CachedDataset(Dataset):
     coverage as inp["coverage_baseline"] for the least_cloudy baseline). The model's own inputs,
     including inp["coverage"], are the same under both."""
 
-    def __init__(self, root, crop=0, terrain=False, protocol="cache", base=False):
+    def __init__(self, root, crop=0, terrain=False, protocol="cache", base=False, s2c=False, target_rule="cache"):
         self.root = root
-        # base: also serve a base prediction (unc_pred.npy, one row per served patch, written by
-        # unc_headroom.py) as inp["base"]; residual models then correct it instead of the least
-        # cloudy frame
-        self.base = bool(base)
-        if self.base and not os.path.exists(os.path.join(root, "unc_pred.npy")):
-            raise RuntimeError(f"{root} has no unc_pred.npy (run unc_headroom.py and move its predictions there)")
+        # s2c: also serve our own s2cloudless masks / coverage of the inputs (s2cloudless_cache.py) as
+        # inp["masks_s2c"] / inp["coverage_s2c"]. target_rule "s2c_clear" (training): where an input
+        # frame has s2cloudless coverage 0, that frame is the target, as the official test protocol
+        # picks it (lowest s2cloudless coverage of all dates, ties to the earliest, inputs = the first
+        # dates); otherwise the cached target is kept
+        self.s2c = bool(s2c)
+        if target_rule not in ("cache", "s2c_clear"):
+            raise ValueError(f"unknown target_rule {target_rule}")
+        self.target_rule = target_rule
+        if (self.s2c or target_rule != "cache") and not os.path.exists(os.path.join(root, "coverage_s2c.npy")):
+            raise RuntimeError(f"{root} has no coverage_s2c.npy; run s2cloudless_cache.py first")
+        # base: also serve a base prediction (one row per served patch) as inp["base"]; residual
+        # models then correct it instead of the least cloudy frame. True = unc_pred.npy (UnCRtainTS
+        # model 1, written by unc_headroom.py); a file name picks another, e.g. unc_pred_ens.npy
+        # (the 5-model ensemble mean, unc_ensemble.py)
+        self.base_file = base if isinstance(base, str) and base else ("unc_pred.npy" if base else "")
+        self.base = bool(self.base_file)
+        if self.base and not os.path.exists(os.path.join(root, self.base_file)):
+            raise RuntimeError(f"{root} has no {self.base_file} (run unc_headroom.py / unc_ensemble.py)")
         if protocol not in ("cache", "official"):
             raise ValueError(f"unknown protocol {protocol}")
         if protocol == "official" and not os.path.exists(os.path.join(root, "target_official.npy")):
@@ -87,10 +100,14 @@ class CachedDataset(Dataset):
             if getattr(self, "protocol", "cache") == "official":
                 self._arr["target"] = np.load(os.path.join(self.root, "target_official.npy"), mmap_mode="r")
                 self._arr["coverage_baseline"] = np.load(os.path.join(self.root, "coverage_official.npy"))
+            if getattr(self, "s2c", False) or getattr(self, "target_rule", "cache") != "cache":
+                self._arr["masks_s2c"] = np.load(os.path.join(self.root, "masks_s2c.npy"), mmap_mode="r")
+                self._arr["coverage_s2c"] = np.load(os.path.join(self.root, "coverage_s2c.npy"))
             if getattr(self, "base", False):
-                self._arr["base"] = np.load(os.path.join(self.root, "unc_pred.npy"), mmap_mode="r")
+                bf = getattr(self, "base_file", "unc_pred.npy")
+                self._arr["base"] = np.load(os.path.join(self.root, bf), mmap_mode="r")
                 if len(self._arr["base"]) != len(self.index):
-                    raise RuntimeError(f"{self.root}: unc_pred.npy has {len(self._arr['base'])} rows, the cache serves {len(self.index)}")
+                    raise RuntimeError(f"{self.root}: {bf} has {len(self._arr['base'])} rows, the cache serves {len(self.index)}")
         return self._arr
 
     def __getstate__(self):
@@ -125,11 +142,22 @@ class CachedDataset(Dataset):
             inp["masks"] = [m[t].astype(np.float32) for t in range(T)]
         if self.terrain:
             inp["terrain"] = self.arr["terrain"][i][(..., *win)].astype(np.float32)
+        if getattr(self, "s2c", False):
+            ms = self.arr["masks_s2c"][i][(..., *win)]
+            inp["masks_s2c"] = [ms[t].astype(np.float32) for t in range(T)]
+            inp["coverage_s2c"] = [float(c) for c in self.arr["coverage_s2c"][i]]
         paths = self.meta["paths"][i]
         if paths:
             inp["S2 path"] = paths
             inp["coord"] = [0.0] * T  # build_conditioning only checks that the key exists
-        return {"input": inp, "target": {"S2": [self.arr["target"][i][(..., *win)].astype(np.float32)]}}
+        target = None
+        if getattr(self, "target_rule", "cache") == "s2c_clear":
+            clear = np.flatnonzero(self.arr["coverage_s2c"][i] <= 0)
+            if len(clear):
+                target = inp["S2"][int(clear[0])].copy()
+        if target is None:
+            target = self.arr["target"][i][(..., *win)].astype(np.float32)
+        return {"input": inp, "target": {"S2": [target]}}
 
 
 def add_terrain(root, terrain_dir):
@@ -321,9 +349,11 @@ def cached(ds, root, num_workers=4, crop=0, terrain_dir=None, cloud_masks="cloud
     return _finish(root, crop, terrain_dir, cloud_masks)
 
 
-def _finish(root, crop, terrain_dir, cloud_masks="cloud_cloudshadow_mask", base=False):
+def _finish(root, crop, terrain_dir, cloud_masks="cloud_cloudshadow_mask", base=False, s2c=False,
+            target_rule="cache", protocol="cache"):
     if not os.path.exists(os.path.join(root, "masks.npy")):
         add_masks(root, cloud_masks)
     if terrain_dir:
         add_terrain(root, terrain_dir)
-    return CachedDataset(root, crop=crop, terrain=bool(terrain_dir), base=base)
+    return CachedDataset(root, crop=crop, terrain=bool(terrain_dir), base=base, s2c=s2c,
+                         target_rule=target_rule, protocol=protocol)
