@@ -21,10 +21,14 @@ METHODS = [  # label, files (seeds)
     ("UnCRtainTS model 1 + copy rule", ["unc1_copy"]),
     ("UnCRtainTS ensemble + copy rule", ["ens_copy"]),
     ("head (model 1 base) + copy rule", ["h1_s0_copy", "h1_s1_copy", "h1_s2_copy"]),
+    ("head (model 1 base), no copy rule", ["h1_s0", "h1_s1", "h1_s2"]),
     ("head trained on model 1, ensemble base + copy rule", ["h1ens_s0_copy", "h1ens_s1_copy", "h1ens_s2_copy"]),
     ("head trained on ensemble base + copy rule", ["hens_s0_copy", "hens_s1_copy", "hens_s2_copy"]),
     ("head trained on model 1, ensemble base, no copy rule", ["h1ens_s0", "h1ens_s1", "h1ens_s2"]),
     ("head trained on ensemble base, no copy rule", ["hens_s0", "hens_s1", "hens_s2"]),
+    ("head (model 1 base) + copy rule, seed 0 only", ["h1_s0_copy"]),
+    ("head without terrain inputs (model 1 base) + copy rule, seed 0", ["h1nt_s0_copy"]),
+    ("head (model 1 base) + copy rule + flip averaging, seed 0", ["h1tta_s0_copy"]),
 ]
 BASELINES = ["unc1", "ens", "unc1_copy", "ens_copy"]
 KEYS = ["RMSE", "PSNR", "SSIM", "SAM"]
