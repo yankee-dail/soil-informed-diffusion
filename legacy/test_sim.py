@@ -1,7 +1,7 @@
 import os, sys
 import numpy as np
 HERE = os.path.dirname(__file__)
-sys.path.insert(0, os.path.join(HERE, '..', 'sim'))
+sys.path.insert(0, os.path.join(HERE, 'sim'))
 import terrain as T, methods as M, graph_torch as G
 import torch
 
