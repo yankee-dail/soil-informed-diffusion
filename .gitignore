@@ -13,3 +13,6 @@ diffusion/band_stats_*.pt
 
 # UnCRtainTS clone that lives inside the repo folder
 ~/
+
+# the submitted draft used as the Word template (personal data; kept locally)
+paper/template/
