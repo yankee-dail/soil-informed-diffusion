@@ -16,20 +16,22 @@ The base model stays frozen and three inexpensive components are added:
 ## Results
 
 Official UnCRtainTS test protocol, five regions, 3,716 patches. "Cloudy" are the 2,911 patches
-whose target is not one of the inputs. The head is trained three times (mean ± standard deviation).
+whose target is not one of the inputs. The head is trained three times
+with one configuration (mean ± standard deviation).
 
 | Method | RMSE | Cloudy RMSE | SAM |
 |---|---|---|---|
 | UnCRtainTS, one model | 0.0512 | 0.0596 | 10.21 |
 | UnCRtainTS, ensemble of five | 0.0489 | 0.0574 | 10.22 |
 | Ensemble + copy rule (strongest baseline) | 0.0453 | 0.0575 | 9.49 |
-| Head on one model + copy rule | 0.0416 ± 0.0006 | 0.0528 ± 0.0008 | 8.50 |
-| **Head on ensemble + copy rule (proposed)** | **0.0399 ± 0.0005** | **0.0506 ± 0.0007** | 8.50 |
+| Head on one model + copy rule | 0.0416 ± 0.0007 | 0.0527 ± 0.0009 | 8.45 |
+| **Head on ensemble + copy rule (proposed)** | **0.0398 ± 0.0006** | **0.0504 ± 0.0008** | 8.42 |
 
 The full tables, including RMSE by patch group, paired tests with a bootstrap over regions of
 interest, and the validation scores, are in
 [results_diffusion/final/tables.md](results_diffusion/final/tables.md). Per-patch metrics of
-every method are stored next to it as `<name>.per_patch.npz`.
+every method are stored next to it as `<name>.per_patch.npz`. The scores of an earlier first run
+that used 128-pixel crops are kept in `results_diffusion/final/seed0_crop128/` and are not used.
 
 Known limits: about 40% of the gain comes from the copy rule, which relies on the protocol
 choosing its target with the same cloud detector; the gain is uneven across sites (10 of 13

@@ -14,9 +14,9 @@ ABSTRACT = (
     "under cloud and a per-band radiometric offset elsewhere. A copy rule returns an input date unchanged when a "
     "recomputed s2cloudless mask finds it cloud-free, and the mean of five pretrained models replaces the single "
     "base prediction at inference. On the official SEN12MS-CR-TS test protocol (five regions, 3,716 patches, three "
-    "training runs) the root mean square error falls from 0.0512 to 0.0399±0.0005, which is 22% below UnCRtainTS "
+    "training runs) the root mean square error falls from 0.0512 to 0.0398±0.0006, which is 22% below UnCRtainTS "
     "and 12% below the strongest baseline assembled from the same components. On patches whose target is not among "
-    "the inputs the error falls from 0.0575 to 0.0506, and the 95% bootstrap interval over regions of interest "
+    "the inputs the error falls from 0.0575 to 0.0504, and the 95% bootstrap interval over regions of interest "
     "excludes zero. Terrain covariates and flip averaging gave no measurable gain, the improvement is uneven across "
     "regions, and structural similarity does not improve."
 )
@@ -78,7 +78,7 @@ BODY = [
           "elsewhere; (ii) a copy rule that returns an input date unchanged when recomputed cloud masks find it cloud-free; "
           "and (iii) the mean of five pretrained models as the base prediction at inference, without retraining the head. "
           "The contribution lies in these components and in their evaluation, not in the base model. On the official test "
-          "protocol the method lowers the root mean square error (RMSE) from 0.0512 to 0.0399, and the evaluation separates "
+          "protocol the method lowers the root mean square error (RMSE) from 0.0512 to 0.0398, and the evaluation separates "
           "the patches by the availability of a clear input, reports three training runs and tests the differences with a "
           "bootstrap over sites. Two negative results are also reported: terrain covariates and test-time flip averaging "
           "did not help."),
@@ -171,10 +171,10 @@ BODY = [
           "ratio (PSNR), structural similarity (SSIM) [[c:ssim]] and spectral angle (SAM, in degrees) [[c:sam]]. PSNR is "
           "reported on cloudy patches only, because an exact copy has an unbounded PSNR and distorts the mean."),
     ("h2", "3.3.  Training and implementation"),
-    ("p", "Table 1 lists the settings. The head is trained three times with different random seeds. Two runs use full patches "
-          "with a batch size of 8; one run uses random crops of 128 pixels with a batch size of 16. The validation error "
+    ("p", "Table 1 lists the settings. The head is trained three times with different random seeds, each time on full patches "
+          "of 256 pixels with a batch size of 8. The validation error "
           "reaches its minimum after 5 to 10 epochs in every run and rises afterwards, so the checkpoint with the lowest "
-          "validation RMSE is kept. One epoch takes 6 to 13 minutes on a laptop graphics card with 6 GB of memory (NVIDIA RTX 2060), so the "
+          "validation RMSE is kept. One epoch takes about 13 minutes on a laptop graphics card with 6 GB of memory (NVIDIA RTX 2060), so the "
           "selected checkpoint is reached after about one to two hours of training."),
     ("tab", "Table 1. Settings of the correction head", [3300, 5488], [
         ["Setting", "Value"],
@@ -182,7 +182,7 @@ BODY = [
         ["Channels per resolution level", "48, 96, 144, 192"],
         ["Parameters", "6.68 million"],
         ["Optimizer / learning rate", "AdamW / 2×10⁻⁴, constant"],
-        ["Batch size / patch size", "8 / 256 pixels (two runs); 16 / 128 pixels (one run)"],
+        ["Batch size / patch size", "8 / 256 pixels (full patch)"],
         ["Epochs / validation", "at most 40 / every 5 epochs, lowest validation RMSE kept"],
         ["Weight averaging", "exponential moving average, decay 0.999"],
         ["Gradient clipping / precision", "norm 1.0 / mixed (16-bit)"],
@@ -205,13 +205,13 @@ BODY = [
 
     ("h1", "4.", "RESULTS AND DISCUSSION"),
     ("h2", "4.1.  Overall accuracy"),
-    ("p", "Table 2 gives the main results. The proposed method reaches an RMSE of 0.0399±0.0005 over all test patches, "
+    ("p", "Table 2 gives the main results. The proposed method reaches an RMSE of 0.0398±0.0006 over all test patches, "
           "against 0.0512 for UnCRtainTS (22% lower) and 0.0453 for the strongest baseline (12% lower). For orientation, "
           "returning the least cloudy input unchanged gives 0.0786. On cloudy patches the RMSE falls from 0.0596 "
-          "(UnCRtainTS) and 0.0575 (strongest baseline) to 0.0506, the PSNR rises by 1.1 dB and 0.95 dB respectively, and "
-          "the spectral angle falls by 1.0 and 1.3 degrees. The spread over training runs is an order of magnitude smaller "
+          "(UnCRtainTS) and 0.0575 (strongest baseline) to 0.0504, the PSNR rises by 1.1 dB and 0.94 dB respectively, and "
+          "the spectral angle falls by 1.1 and 1.4 degrees. The spread over training runs is an order of magnitude smaller "
           "than the gain."),
-    ("p", "Structural similarity behaves differently. Over all patches the method reaches 0.873, between UnCRtainTS (0.866) "
+    ("p", "Structural similarity behaves differently. Over all patches the method reaches 0.872, between UnCRtainTS (0.866) "
           "and the strongest baseline (0.876); on cloudy patches it is 0.838, slightly below the ensemble without the copy "
           "rule (0.848). The head reduces the radiometric error of the reconstruction but does not add spatial detail."),
     ("tab", "Table 2. Accuracy on the official test protocol (five regions, 3,716 patches; cloudy: the 2,911 patches whose "
@@ -222,8 +222,8 @@ BODY = [
         ["UnCRtainTS, ensemble of five", "0.0489", "0.872", "10.22", "0.0574", "25.80", "0.848", "11.87"],
         ["One model + copy rule", "0.0469", "0.872", "9.41", "0.0596", "25.56", "0.837", "11.95"],
         ["Ensemble + copy rule", "0.0453", "0.876", "9.49", "0.0575", "25.75", "0.842", "12.06"],
-        ["Head on one model + copy rule", "0.0416±0.0006", "0.870", "8.50±0.09", "0.0528±0.0008", "26.43±0.10", "0.834", "10.75±0.11"],
-        ["Proposed (head on ensemble + copy rule)", "0.0399±0.0005", "0.873", "8.50±0.11", "0.0506±0.0007", "26.70±0.09", "0.838", "10.76±0.14"],
+        ["Head on one model + copy rule", "0.0416±0.0007", "0.869", "8.45±0.02", "0.0527±0.0009", "26.40±0.08", "0.834", "10.68±0.02"],
+        ["Proposed (head on ensemble + copy rule)", "0.0398±0.0006", "0.872", "8.42±0.06", "0.0504±0.0008", "26.69±0.08", "0.838", "10.66±0.08"],
     ], {"size": 16, "bold_last": True}),
     ("h2", "4.2.  Where the gain comes from"),
     ("p", "Table 3 separates the patches by the availability of a clear input and by region. In group (a), where the target "
@@ -233,12 +233,12 @@ BODY = [
           "the copy rule score 0.0483: the remaining error is the real change of the surface between two cloud-free "
           "acquisitions, which no cloud removal method is asked to predict. In group (c), where no input is clear and the "
           "task is cloud removal in the strict sense, the error falls from 0.0619 for UnCRtainTS and 0.0594 for the ensemble "
-          "to 0.0511, a reduction of 14% against the ensemble. The head and the copy rule thus act on disjoint sets of "
-          "patches. Of the total reduction from 0.0512 to 0.0399, the copy rule and the ensemble together account for "
+          "to 0.0509, a reduction of 14% against the ensemble. The head and the copy rule thus act on disjoint sets of "
+          "patches. Of the total reduction from 0.0512 to 0.0398, the copy rule and the ensemble together account for "
           "about half (0.0512 to 0.0453) and the head for the other half."),
     ("p", "By region, the largest gains are in Africa and Europe. In America the gain comes from the copy rule alone, because "
           "489 of its 508 test patches have a clear input. Europe is the hardest region for every method and was not seen by "
-          "the head during training; its RMSE falls from 0.0689 to 0.0534."),
+          "the head during training; its RMSE falls from 0.0689 to 0.0529."),
     ("tab", "Table 3. RMSE by patch group and by region. Groups: (a) the target is an input, (b) an input is clear but is not "
             "the target, (c) no input is clear",
      [2428, 780, 780, 900, 780, 780, 780, 780, 780], [
@@ -247,13 +247,13 @@ BODY = [
         ["UnCRtainTS, ensemble of five", "0.0182", "0.0477", "0.0594", "0.0287", "0.0351", "0.0416", "0.0416", "0.0650"],
         ["One model + copy rule", "0.0010", "0.0483", "0.0619", "0.0188", "0.0311", "0.0412", "0.0433", "0.0645"],
         ["Ensemble + copy rule", "0.0009", "0.0483", "0.0594", "0.0188", "0.0294", "0.0413", "0.0422", "0.0614"],
-        ["Head on one model + copy rule", "0.0014", "0.0483", "0.0537", "0.0190", "0.0202", "0.0397", "0.0419", "0.0567"],
-        ["Proposed", "0.0013", "0.0483", "0.0511", "0.0189", "0.0191", "0.0394", "0.0406", "0.0534"],
+        ["Head on one model + copy rule", "0.0014", "0.0483", "0.0536", "0.0190", "0.0202", "0.0402", "0.0423", "0.0562"],
+        ["Proposed", "0.0014", "0.0483", "0.0509", "0.0189", "0.0190", "0.0398", "0.0409", "0.0529"],
     ], {"size": 16, "bold_last": True}),
     ("h2", "4.3.  Statistical significance and variation between sites"),
     ("p", "Table 4 gives the paired comparison of the proposed method with each baseline. Every confidence interval excludes "
-          "zero, including the comparison with the strongest baseline on cloudy patches (mean difference −0.0069, interval "
-          "−0.0112 to −0.0034). The Wilcoxon test rejects equality with <i>p</i> below 10<sup>−140</sup> in all eight "
+          "zero, including the comparison with the strongest baseline on cloudy patches (mean difference −0.0071, interval "
+          "−0.0115 to −0.0033). The Wilcoxon test rejects equality with <i>p</i> below 10<sup>−130</sup> in all eight "
           "comparisons; it treats patches as independent and is therefore optimistic, which is why the interval over ROIs "
           "is the primary evidence. The share of improved patches against the baselines with the copy rule is near 50% over "
           "all patches because about one third of the patches are identical copies in both methods."),
@@ -261,32 +261,32 @@ BODY = [
             "Interval: 95%, bootstrap over 13 ROIs",
      [2700, 1150, 1250, 1788, 950, 950], [
         ["Baseline", "Patches", "Mean difference", "95% interval", "Relative", "Improved"],
-        ["UnCRtainTS, one model", "all", "−0.0113", "[−0.0182, −0.0061]", "−22.0%", "77%"],
-        ["", "cloudy", "−0.0090", "[−0.0149, −0.0042]", "−15.1%", "71%"],
-        ["UnCRtainTS, ensemble of five", "all", "−0.0090", "[−0.0137, −0.0051]", "−18.4%", "77%"],
-        ["", "cloudy", "−0.0068", "[−0.0111, −0.0032]", "−11.9%", "72%"],
-        ["One model + copy rule", "all", "−0.0070", "[−0.0115, −0.0030]", "−14.8%", "49%"],
-        ["", "cloudy", "−0.0090", "[−0.0148, −0.0041]", "−15.1%", "63%"],
-        ["Ensemble + copy rule", "all", "−0.0053", "[−0.0087, −0.0024]", "−11.8%", "50%"],
-        ["", "cloudy", "−0.0069", "[−0.0112, −0.0034]", "−12.1%", "63%"],
+        ["UnCRtainTS, one model", "all", "−0.0114", "[−0.0186, −0.0061]", "−22.3%", "76%"],
+        ["", "cloudy", "−0.0092", "[−0.0152, −0.0041]", "−15.4%", "70%"],
+        ["UnCRtainTS, ensemble of five", "all", "−0.0091", "[−0.0140, −0.0051]", "−18.7%", "75%"],
+        ["", "cloudy", "−0.0070", "[−0.0115, −0.0032]", "−12.2%", "70%"],
+        ["One model + copy rule", "all", "−0.0071", "[−0.0118, −0.0029]", "−15.1%", "48%"],
+        ["", "cloudy", "−0.0091", "[−0.0151, −0.0040]", "−15.3%", "62%"],
+        ["Ensemble + copy rule", "all", "−0.0055", "[−0.0090, −0.0023]", "−12.1%", "48%"],
+        ["", "cloudy", "−0.0071", "[−0.0115, −0.0033]", "−12.3%", "62%"],
     ], {"size": 18}),
     ("p", "The gain is not uniform across sites, as Figure 2 shows for the cloudy patches of each ROI. The error falls in 10 "
-          "of 13 ROIs, by 3% to 38%. One African ROI (2017/140) improves by 38% and accounts for about a quarter of the total "
-          "gain on cloudy patches; the five European ROIs improve by 6% to 22%. One ROI in America is unchanged because all of "
+          "of 13 ROIs, by 1% to 38%. One African ROI (2017/140) improves by 38% and accounts for about a quarter of the total "
+          "gain on cloudy patches; the five European ROIs improve by 8% to 23%. One ROI in America is unchanged because all of "
           "its cloudy patches have a clear input. Two ROIs become worse: America 1970/132 by 2.6% (42 cloudy patches) and "
-          "Africa 2017/32 by 41%, where only 15 patches are cloudy."),
+          "Africa 2017/32 by about 41%, where only 15 patches are cloudy."),
     ("fig", "fig2_per_roi.png", 2520, 1060, "Figure 2. RMSE on cloudy patches for each test ROI: strongest baseline against "
             "the proposed method (mean of three runs); n is the number of cloudy patches"),
     ("h2", "4.4.  Ablation"),
     ("p", "Table 5 isolates the components. The ensemble lowers the error of the single model on its own (0.0512 to 0.0489), "
           "and the copy rule does so as well (0.0512 to 0.0469). The head without the copy rule gives the lowest error on "
-          "cloudy patches (0.0498) but only 0.0465 over all patches, because in group (a) its RMSE is 0.035: a "
+          "cloudy patches (0.0497) but only 0.0467 over all patches, because in group (a) its RMSE is 0.036: a "
           "network cannot match an exact copy, and the head is in fact worse there than the base model (0.018), since it "
-          "was trained to correct cloudy scenes. The copy rule costs a little in group (b), where the head alone reaches 0.0434 "
+          "was trained to correct cloudy scenes. The copy rule costs a little in group (b), where the head alone reaches 0.0439 "
           "against 0.0483, and gains far more in group (a). Applying the head trained on one model to the ensemble lowers "
-          "the RMSE of every run from 0.0416 to 0.0399 at no training cost. Retraining the head on the ensemble gives "
+          "the RMSE of every run, on average from 0.0416 to 0.0398, at no training cost. Retraining the head on the ensemble gives "
           "0.0394±0.0007 on the test split, within the variation between runs, and is worse on the validation split "
-          "(0.0197±0.0002 against 0.0191±0.0001); the simpler variant was therefore chosen."),
+          "(0.0197±0.0002 against 0.0192±0.0001); the simpler variant was therefore chosen."),
     ("tab", "Table 5. Contribution of the components (RMSE; mean ± standard deviation over three runs where a head is trained)",
      [1500, 2788, 1300, 1600, 1600], [
         ["Base", "Head", "Copy rule", "All patches", "Cloudy patches"],
@@ -294,15 +294,15 @@ BODY = [
         ["Ensemble", "none", "no", "0.0489", "0.0574"],
         ["One model", "none", "yes", "0.0469", "0.0596"],
         ["Ensemble", "none", "yes", "0.0453", "0.0575"],
-        ["One model", "trained on one model", "no", "0.0487±0.0009", "0.0519±0.0007"],
-        ["One model", "trained on one model", "yes", "0.0416±0.0006", "0.0528±0.0008"],
-        ["Ensemble", "trained on one model", "no", "0.0465±0.0009", "0.0498±0.0006"],
-        ["Ensemble", "trained on one model", "yes", "0.0399±0.0005", "0.0506±0.0007"],
+        ["One model", "trained on one model", "no", "0.0489±0.0009", "0.0520±0.0007"],
+        ["One model", "trained on one model", "yes", "0.0416±0.0007", "0.0527±0.0009"],
+        ["Ensemble", "trained on one model", "no", "0.0467±0.0009", "0.0497±0.0006"],
+        ["Ensemble", "trained on one model", "yes", "0.0398±0.0006", "0.0504±0.0008"],
         ["Ensemble", "trained on the ensemble", "yes", "0.0394±0.0007", "0.0499±0.0009"],
     ], {"size": 18, "align": ["left", "left", "center", "center", "center"]}),
     ("p", "Two further variants were tested on a single run with the single-model base. Removing the terrain covariates "
-          "from the input changed the RMSE from 0.0410 to 0.0412, and averaging the head over the eight flips and "
-          "transpositions of the patch left it at 0.0410. Neither difference exceeds the variation between runs. The "
+          "from the input changed the RMSE from 0.0409 to 0.0412, and averaging the head over the eight flips and "
+          "transpositions of the patch left it at 0.0409. Neither difference exceeds the variation between runs. The "
           "terrain covariates remain in the reported model only because it was trained with them; they do not contribute "
           "to its accuracy."),
     ("h2", "4.5.  Qualitative results"),
@@ -318,7 +318,7 @@ BODY = [
     ("p", "On this protocol the published RMSE values are 0.051 for UnCRtainTS and for the earlier model introduced with "
           "the data set [[c:sen12mscrts]], and 0.049 for a variant of UnCRtainTS trained without uncertainty prediction, as "
           "reported in [[c:uncrtaints]]. "
-          "The proposed method reaches 0.0399, and 0.0465 without the copy rule. Newer architectures, including diffusion "
+          "The proposed method reaches 0.0398, and 0.0467 without the copy rule. Newer architectures, including diffusion "
           "models [[c:emrdm]] and change-aware models [[c:camtcr]], report further gains on this data set under their own "
           "training and evaluation settings, and their scores are not directly comparable with those obtained here. The "
           "present approach is complementary to them: the head and the copy rule need only the prediction of a base model "
@@ -333,8 +333,7 @@ BODY = [
           "selected with the same cloud detector, and about 40% of the total gain comes from it alone; on cloudy patches "
           "the gain of 12% over the strongest baseline is due to the head. The gain is uneven across sites, and two of 13 ROIs become "
           "worse. The validation split is small (three ROIs, of which one separates the methods), so the choice between "
-          "variants rests on limited evidence; on that split the method improves on the strongest baseline by only 1%. The "
-          "three training runs do not share one configuration: one of them used smaller crops and a larger batch. The head "
+          "variants rests on limited evidence; on that split the method improves on the strongest baseline by less than 1%. The head "
           "was trained on three regions and on a subset of the training split. Structural similarity does not improve, "
           "which means that fine spatial detail under cloud is not recovered. The ensemble multiplies the inference cost of "
           "the base model by five. Finally, only one base model and one data set were examined."),
@@ -343,7 +342,7 @@ BODY = [
     ("p", "This paper showed that a pretrained multitemporal cloud removal model can be improved after training, at low "
           "cost and without changing its weights. A residual correction head of 6.7 million parameters, a copy rule based on "
           "recomputed cloud masks and the mean of five released models lower the RMSE of UnCRtainTS on the official "
-          "SEN12MS-CR-TS test protocol from 0.0512 to 0.0399±0.0005. Against the strongest baseline assembled from the same "
+          "SEN12MS-CR-TS test protocol from 0.0512 to 0.0398±0.0006. Against the strongest baseline assembled from the same "
           "components the error is 12% lower, on all patches and on the patches whose target is not an input, and the "
           "confidence intervals obtained by resampling sites exclude zero. The copy rule and the head act on different "
           "patches: the first removes the error where a clear observation exists, the second reduces it by 14% where none "
@@ -355,8 +354,8 @@ BODY = [
 ]
 
 DATA_AVAILABILITY = ("The SEN12MS-CR-TS data set analysed in this study is openly available from its authors [[c:sen12mscrts]]. "
-                     "The code and the per-patch results that support the findings are available from the corresponding "
-                     "author upon reasonable request.")
+                     "The code, the per-patch results of every method and the scripts that produce the tables and figures "
+                     "are openly available at https://github.com/yankee-dail/soil-informed-diffusion.")
 
 REFS = {
     "sentinel2": "M. Drusch <i>et al.</i>, “Sentinel-2: ESA's optical high-resolution mission for GMES operational services,” <i>Remote Sens. Environ.</i>, vol. 120, pp. 25–36, 2012, doi: 10.1016/j.rse.2011.11.026.",
