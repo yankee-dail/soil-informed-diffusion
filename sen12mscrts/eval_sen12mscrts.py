@@ -16,7 +16,7 @@ default-collated sample dict of the authors' data loader (batch['input']['S2'] i
 
   python sen12mscrts/eval_sen12mscrts.py --dry_run          # pipeline self-test on synthetic data
 """
-import argparse, importlib, json, os, sys, time, warnings
+import argparse, importlib, json, os, re, sys, time, warnings
 
 
 warnings.filterwarnings("ignore", message=".*OpenSSL.*")
@@ -76,7 +76,7 @@ def build_datasets(a):
         if a.cache_dir and not a.dry_run:
             sys.path.insert(0, os.path.join(HERE, "..", "diffusion"))
             from patch_cache import cached, find_cache, CachedDataset
-            root = find_cache(a.cache_dir, "test", r, a.input_t, a.cloud_masks)
+            root = find_cache(a.cache_dir, a.split, r, a.input_t, a.cloud_masks)
             if root:  # no raw data needed
                 out.append((r, CachedDataset(root, protocol=a.protocol, base=(a.base_file if a.base_pred else False), s2c=bool(a.s2c))))
                 continue
@@ -91,6 +91,9 @@ def build_datasets(a):
 
 
 IDENTICAL = 1e-4  # least_cloudy RMSE below this: the target is one of the input frames
+
+
+ROI = re.compile(r"(ROIs\d+)_(\d+)_ImgNo")
 
 
 def main():
@@ -116,6 +119,8 @@ def main():
                     help="target dates: as the cache was built (cloud_cloudshadow_mask), or the official "
                          "UnCRtainTS test protocol (s2cloudless, precomputed statistics; see "
                          "diffusion/official_protocol.py)")
+    ap.add_argument("--split", default="test", choices=["test", "val"],
+                    help="with --cache_dir: which cached split to score (val: for model selection)")
     ap.add_argument("--base_pred", type=int, default=0,
                     help="1: serve the stored base prediction (unc_pred.npy in the cache) as input['base']")
     ap.add_argument("--base_file", default="unc_pred.npy",
@@ -134,6 +139,7 @@ def main():
     # patches whose target is one of the input frames: least_cloudy is exact there, so they are
     # also left out in metrics_excl_identical
     meter_ex, n_ident, per_region = Meter(), 0, {}
+    per_patch = []  # one row per patch, in evaluation order: region, identical flag, every metric
     for region, ds in build_datasets(a):
         dl = torch.utils.data.DataLoader(ds, batch_size=a.batch_size, shuffle=False)
         rm = per_region.setdefault(region, Meter())
@@ -142,10 +148,19 @@ def main():
             pred = np.asarray(predict(batch), dtype=np.float32)
             assert pred.shape == target.shape, (pred.shape, target.shape)
             ref = least_cloudy(batch)
+            # an input frame is clear by our s2cloudless masks (where the copy rule fires), if served
+            cs = batch["input"].get("coverage_s2c") if isinstance(batch.get("input"), dict) else None
+            clear = (np.stack([np.asarray(c, dtype=np.float32) for c in cs], 1).min(1) <= 0) if cs is not None else None
+            paths = batch["input"].get("S2 path") if isinstance(batch.get("input"), dict) else None
+            rois = [("_".join(m.groups()) if m else "") for m in
+                    (ROI.search(os.path.basename(str(x).replace("\\", "/"))) for x in paths[0])] if paths else None
             for b, m in enumerate(img_metrics_batch(target, pred, mdev)):
                 meter.add(m)
                 rm.add(m)
-                if np.sqrt(np.mean((ref[b] - target[b]) ** 2)) < IDENTICAL:
+                ident = bool(np.sqrt(np.mean((ref[b] - target[b]) ** 2)) < IDENTICAL)
+                per_patch.append((region, ident, m, bool(clear[b]) if clear is not None else False,
+                                  rois[b] if rois else ""))
+                if ident:
                     n_ident += 1
                 else:
                     meter_ex.add(m)
@@ -161,6 +176,16 @@ def main():
            "seconds": round(time.time() - t0, 1), "dry_run": a.dry_run}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=2)
+    if per_patch and not a.dry_run:
+        # per-patch metrics next to the json, for paired tests between methods (same patch order
+        # for every method evaluated on the same regions and caches)
+        keys = sorted(per_patch[0][2])
+        np.savez_compressed(os.path.splitext(a.out)[0] + ".per_patch.npz",
+                            region=np.array([r[0] for r in per_patch]),
+                            identical=np.array([r[1] for r in per_patch]),
+                            clear_input=np.array([r[3] for r in per_patch]),
+                            roi=np.array([r[4] for r in per_patch]),
+                            **{k: np.array([float(r[2][k]) for r in per_patch], dtype=np.float64) for k in keys})
     print(json.dumps(res, indent=2))
 
 
