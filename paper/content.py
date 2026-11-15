@@ -9,15 +9,15 @@ ABSTRACT = (
     "Clouds hide a large share of optical satellite observations, and multitemporal cloud removal networks still "
     "leave a systematic error under dense cloud while reconstructing scenes for which a cloud-free acquisition is "
     "already among their inputs. This paper improves a pretrained state-of-the-art model, UnCRtainTS, without "
-    "retraining it. A compact residual correction head (6.7 million parameters) receives the frozen prediction, "
+    "retraining it. A residual correction head (6.7 million parameters) receives the frozen prediction, "
     "three dates of Sentinel-1 and Sentinel-2 imagery and their cloud masks, and predicts a per-pixel correction "
     "under cloud and a per-band radiometric offset elsewhere. A copy rule returns an input date unchanged when a "
     "recomputed s2cloudless mask finds it cloud-free, and the mean of five pretrained models replaces the single "
     "base prediction at inference. On the official SEN12MS-CR-TS test protocol (five regions, 3,716 patches, three "
     "training runs) the root mean square error falls from 0.0512 to 0.0398±0.0006, which is 22% below UnCRtainTS "
-    "and 12% below the strongest baseline assembled from the same components. On patches whose target is not among "
-    "the inputs the error falls from 0.0575 to 0.0504, and the 95% bootstrap interval over regions of interest "
-    "excludes zero. Terrain covariates and flip averaging gave no measurable gain, the improvement is uneven across "
+    "and 12% below the strongest baseline assembled from the same components; the 95% bootstrap interval over "
+    "regions of interest excludes zero. On patches without any clear input, the strict cloud removal task, the "
+    "error falls from 0.0594 to 0.0509 (14%). Terrain covariates and flip averaging gave no measurable gain, the improvement is uneven across "
     "regions, and structural similarity does not improve."
 )
 
@@ -88,14 +88,14 @@ BODY = [
     ("p", "Figure 1 shows the pipeline. The inputs are three dates of Sentinel-2 top-of-atmosphere reflectance "
           "<i>X</i><sub>1</sub>, <i>X</i><sub>2</sub>, <i>X</i><sub>3</sub> (13 bands each, scaled to [0, 1]), the "
           "co-registered Sentinel-1 backscatter <i>S</i><sub>1</sub>, <i>S</i><sub>2</sub>, <i>S</i><sub>3</sub> (VV and VH) "
-          "and a binary cloud and shadow mask <i>m</i><sub><i>t</i></sub> for every date. The output is one cloud-free "
+          "and a binary cloud and shadow mask <i>m</i><sub><i>t</i></sub> for every date, produced by the rule-based cloud and cloud shadow detection of the UnCRtainTS data loader. The output is one cloud-free "
           "image <i>Ŷ</i> of 13 bands. The frozen base model produces a first estimate <i>B</i>; the correction head "
           "refines it; the copy rule replaces the result where an input is already cloud-free. Only the head is trained."),
     ("fig", "fig1_pipeline.png", 2520, 1080, "Figure 1. Pipeline of the proposed method: a frozen UnCRtainTS ensemble gives the "
             "base prediction, a trained head corrects it, and a copy rule returns a cloud-free input date unchanged"),
     ("h2", "2.2.  Base prediction"),
     ("p", "The base prediction is the mean image predicted by UnCRtainTS [[c:uncrtaints]]; its predicted uncertainty is not "
-          "used. The authors of that model released five checkpoints trained with different random seeds. Averaging "
+          "used. The authors of that model released five checkpoints from independent training runs with the same loss and training settings (named diagonal_1 to diagonal_5; the first uses 16 attention heads and the others one). Averaging "
           "independently trained networks is a standard way to reduce the variance of a prediction [[c:ganaie]], so the base "
           "is defined as:"),
     ("eq", "<i>B</i> = (1/<i>K</i>) Σ<sub><i>k</i>=1…<i>K</i></sub> <i>f</i><sub><i>k</i></sub>(<i>X</i><sub>1:3</sub>, <i>S</i><sub>1:3</sub>)", 1),
@@ -107,14 +107,13 @@ BODY = [
           "cloud fraction (3), the three radar dates (6), three terrain covariates with a validity flag (4), the base "
           "prediction (13), the three cloud and shadow masks (3) and a blend mask <i>M</i> (1). The blend mask is the cloud "
           "and shadow mask of the least cloudy input date, dilated by two pixels; it marks the pixels for which no clear "
-          "observation is available in the best input. The terrain covariates are elevation, slope and a topographic "
+          "observation is available in the best input. All four mask channels and the cloud fractions come from the data loader masks <i>m</i><sub><i>t</i></sub>, which include shadow; the s2cloudless masks of section 2.4 detect cloud only, are not an input of the head and serve the copy rule alone. The terrain covariates are elevation, slope and a topographic "
           "wetness proxy derived from the Shuttle Radar Topography Mission elevation model [[c:srtm]], standardized per patch."),
     ("p", "The network is a U-Net [[c:unet]] with four resolution levels of 48, 96, 144 and 192 channels. Each level consists "
           "of a residual block with group normalization, SiLU activations and a squeeze-and-excitation gate [[c:senet]], "
           "strided convolutions for downsampling and nearest-neighbor upsampling followed by a convolution. It has 6.68 "
-          "million parameters. The architecture was taken from a conditional diffusion model and is used here as a "
-          "deterministic regressor: the noise input is set to zero and the time step is fixed. The last convolution is "
-          "initialized with zeros, so training starts from the base prediction."),
+          "million parameters. The network is a deterministic regressor and gives the correction in one forward pass. The last convolution is "
+          "initialized with zeros, so training starts from the base prediction shifted by the mean residual."),
     ("p", "The head has two outputs of 13 channels each: a per-pixel correction <i>R</i> and a second map whose spatial mean "
           "gives one offset per band, <i>o</i>. They are combined with the blend mask:"),
     ("eq", "<i>Z</i> = <i>M</i> ⊙ <i>R</i> + (1 − <i>M</i>) ⊙ <i>o</i>", 2),
@@ -164,18 +163,20 @@ BODY = [
           "clear, another clear date chosen by the sort order of the implementation. The test patches therefore fall into "
           "three groups: (a) the target is one of the inputs (805 patches, 21.7%); (b) an input is clear but the target is "
           "another clear date (492 patches, 13.2%); and (c) no input is clear (2,419 patches, 65.1%). Groups (b) and (c) "
-          "together are called cloudy patches below (2,911 patches). The recomputed masks used by the copy rule and the "
+          "together are called target-absent patches below (2,911 patches); only group (c) is cloud removal in the strict sense. The recomputed masks used by the copy rule and the "
           "precomputed statistics of the protocol identify nearly the same clear dates: 1,738 against 1,735 over the five "
           "test regions."),
     ("p", "Four metrics are computed per patch with the UnCRtainTS evaluation code and averaged: RMSE, peak signal-to-noise "
           "ratio (PSNR), structural similarity (SSIM) [[c:ssim]] and spectral angle (SAM, in degrees) [[c:sam]]. PSNR is "
-          "reported on cloudy patches only, because an exact copy has an unbounded PSNR and distorts the mean."),
+          "reported on target-absent patches only, because an exact copy has an unbounded PSNR and distorts the mean."),
     ("h2", "3.3.  Training and implementation"),
     ("p", "Table 1 lists the settings. The head is trained three times with different random seeds, each time on full patches "
           "of 256 pixels with a batch size of 8. The validation error "
           "reaches its minimum after 5 to 10 epochs in every run and rises afterwards, so the checkpoint with the lowest "
           "validation RMSE is kept. One epoch takes about 13 minutes on a laptop graphics card with 6 GB of memory (NVIDIA RTX 2060), so the "
-          "selected checkpoint is reached after about one to two hours of training."),
+          "selected checkpoint is reached after about one to two hours of training. At inference on the same card, one patch "
+          "takes 0.09 s for one UnCRtainTS model, 0.45 s for the five models and 0.10 s for the head; the s2cloudless "
+          "masks of the three input dates take 1.5 s on one processor core and are the slowest step."),
     ("tab", "Table 1. Settings of the correction head", [3300, 5488], [
         ["Setting", "Value"],
         ["Input channels / output channels", "69 / 26 (13 correction, 13 offset)"],
@@ -207,17 +208,17 @@ BODY = [
     ("h2", "4.1.  Overall accuracy"),
     ("p", "Table 2 gives the main results. The proposed method reaches an RMSE of 0.0398±0.0006 over all test patches, "
           "against 0.0512 for UnCRtainTS (22% lower) and 0.0453 for the strongest baseline (12% lower). For orientation, "
-          "returning the least cloudy input unchanged gives 0.0786. On cloudy patches the RMSE falls from 0.0596 "
+          "returning the least cloudy input unchanged gives 0.0786. On target-absent patches the RMSE falls from 0.0596 "
           "(UnCRtainTS) and 0.0575 (strongest baseline) to 0.0504, the PSNR rises by 1.1 dB and 0.94 dB respectively, and "
           "the spectral angle falls by 1.1 and 1.4 degrees. The spread over training runs is an order of magnitude smaller "
           "than the gain."),
     ("p", "Structural similarity behaves differently. Over all patches the method reaches 0.872, between UnCRtainTS (0.866) "
-          "and the strongest baseline (0.876); on cloudy patches it is 0.838, slightly below the ensemble without the copy "
+          "and the strongest baseline (0.876); on target-absent patches it is 0.838, slightly below the ensemble without the copy "
           "rule (0.848). The head reduces the radiometric error of the reconstruction but does not add spatial detail."),
-    ("tab", "Table 2. Accuracy on the official test protocol (five regions, 3,716 patches; cloudy: the 2,911 patches whose "
+    ("tab", "Table 2. Accuracy on the official test protocol (five regions, 3,716 patches; TA: the 2,911 target-absent patches, whose "
             "target is not an input). Mean ± standard deviation over three training runs where a head is trained",
      [2468, 1150, 620, 920, 1150, 980, 620, 880], [
-        ["Method", "RMSE", "SSIM", "SAM", "Cloudy RMSE", "Cloudy PSNR", "Cloudy SSIM", "Cloudy SAM"],
+        ["Method", "RMSE", "SSIM", "SAM", "TA RMSE", "TA PSNR", "TA SSIM", "TA SAM"],
         ["UnCRtainTS, one model", "0.0512", "0.866", "10.21", "0.0596", "25.57", "0.842", "11.76"],
         ["UnCRtainTS, ensemble of five", "0.0489", "0.872", "10.22", "0.0574", "25.80", "0.848", "11.87"],
         ["One model + copy rule", "0.0469", "0.872", "9.41", "0.0596", "25.56", "0.837", "11.95"],
@@ -252,7 +253,7 @@ BODY = [
     ], {"size": 16, "bold_last": True}),
     ("h2", "4.3.  Statistical significance and variation between sites"),
     ("p", "Table 4 gives the paired comparison of the proposed method with each baseline. Every confidence interval excludes "
-          "zero, including the comparison with the strongest baseline on cloudy patches (mean difference −0.0071, interval "
+          "zero, including the comparison with the strongest baseline on target-absent patches (mean difference −0.0071, interval "
           "−0.0115 to −0.0033). The Wilcoxon test rejects equality with <i>p</i> below 10<sup>−130</sup> in all eight "
           "comparisons; it treats patches as independent and is therefore optimistic, which is why the interval over ROIs "
           "is the primary evidence. The share of improved patches against the baselines with the copy rule is near 50% over "
@@ -262,38 +263,47 @@ BODY = [
      [2700, 1150, 1250, 1788, 950, 950], [
         ["Baseline", "Patches", "Mean difference", "95% interval", "Relative", "Improved"],
         ["UnCRtainTS, one model", "all", "−0.0114", "[−0.0186, −0.0061]", "−22.3%", "76%"],
-        ["", "cloudy", "−0.0092", "[−0.0152, −0.0041]", "−15.4%", "70%"],
+        ["", "target-absent", "−0.0092", "[−0.0152, −0.0041]", "−15.4%", "70%"],
         ["UnCRtainTS, ensemble of five", "all", "−0.0091", "[−0.0140, −0.0051]", "−18.7%", "75%"],
-        ["", "cloudy", "−0.0070", "[−0.0115, −0.0032]", "−12.2%", "70%"],
+        ["", "target-absent", "−0.0070", "[−0.0115, −0.0032]", "−12.2%", "70%"],
         ["One model + copy rule", "all", "−0.0071", "[−0.0118, −0.0029]", "−15.1%", "48%"],
-        ["", "cloudy", "−0.0091", "[−0.0151, −0.0040]", "−15.3%", "62%"],
+        ["", "target-absent", "−0.0091", "[−0.0151, −0.0040]", "−15.3%", "62%"],
         ["Ensemble + copy rule", "all", "−0.0055", "[−0.0090, −0.0023]", "−12.1%", "48%"],
-        ["", "cloudy", "−0.0071", "[−0.0115, −0.0033]", "−12.3%", "62%"],
+        ["", "target-absent", "−0.0071", "[−0.0115, −0.0033]", "−12.3%", "62%"],
     ], {"size": 18}),
-    ("p", "The gain is not uniform across sites, as Figure 2 shows for the cloudy patches of each ROI. The error falls in 10 "
+    ("p", "The gain is not uniform across sites, as Figure 2 shows for the target-absent patches of each ROI. The error falls in 10 "
           "of 13 ROIs, by 1% to 38%. One African ROI (2017/140) improves by 38% and accounts for about a quarter of the total "
-          "gain on cloudy patches; the five European ROIs improve by 8% to 23%. One ROI in America is unchanged because all of "
-          "its cloudy patches have a clear input. Two ROIs become worse: America 1970/132 by 2.6% (42 cloudy patches) and "
-          "Africa 2017/32 by about 41%, where only 15 patches are cloudy."),
-    ("fig", "fig2_per_roi.png", 2520, 1060, "Figure 2. RMSE on cloudy patches for each test ROI: strongest baseline against "
-            "the proposed method (mean of three runs); n is the number of cloudy patches"),
+          "gain on target-absent patches; the five European ROIs improve by 8% to 23%. One ROI in America is unchanged because all of "
+          "its target-absent patches have a clear input. Two ROIs become worse: America 1970/132 by 2.6% (42 target-absent patches) and "
+          "Africa 2017/32 by about 41%, where only 15 patches are target-absent. Leaving out one ROI at a time, the gain over "
+          "the strongest baseline on target-absent patches stays between 9.9% and 13.1%; the lowest value is obtained without "
+          "Africa 2017/140 (mean difference −0.0057), so the result does not rest on a single site."),
+    ("fig", "fig2_per_roi.png", 2520, 1060, "Figure 2. RMSE on target-absent patches for each test ROI: strongest baseline against "
+            "the proposed method (mean of three runs); n is the number of target-absent patches"),
     ("h2", "4.4.  Ablation"),
     ("p", "Table 5 isolates the components. The ensemble lowers the error of the single model on its own (0.0512 to 0.0489), "
           "and the copy rule does so as well (0.0512 to 0.0469). The head without the copy rule gives the lowest error on "
-          "cloudy patches (0.0497) but only 0.0467 over all patches, because in group (a) its RMSE is 0.036: a "
+          "target-absent patches (0.0497) but only 0.0467 over all patches, because in group (a) its RMSE is 0.036: a "
           "network cannot match an exact copy, and the head is in fact worse there than the base model (0.018), since it "
           "was trained to correct cloudy scenes. The copy rule costs a little in group (b), where the head alone reaches 0.0439 "
           "against 0.0483, and gains far more in group (a). Applying the head trained on one model to the ensemble lowers "
           "the RMSE of every run, on average from 0.0416 to 0.0398, at no training cost. Retraining the head on the ensemble gives "
           "0.0394±0.0007 on the test split, within the variation between runs, and is worse on the validation split "
           "(0.0197±0.0002 against 0.0192±0.0001); the simpler variant was therefore chosen."),
+    ("p", "Because the head mainly corrects brightness and color, a correction without a network was also tested: adding "
+          "only the mean training residual <i>μ</i> of (3) to the ensemble. With the copy rule it gives 0.0445 over all patches "
+          "and 0.0581 in group (c), against 0.0594 for the ensemble and 0.0509 for the head. A constant offset thus explains "
+          "about 15% of the gain of the head, and the rest requires the network. An oracle that shifts every band of every "
+          "patch by its true mean residual would reach 0.0350 in group (c). It uses the target and is not a method, but it "
+          "shows that a large part of the remaining error is a radiometric shift that differs from patch to patch."),
     ("tab", "Table 5. Contribution of the components (RMSE; mean ± standard deviation over three runs where a head is trained)",
      [1500, 2788, 1300, 1600, 1600], [
-        ["Base", "Head", "Copy rule", "All patches", "Cloudy patches"],
+        ["Base", "Head", "Copy rule", "All patches", "Target-absent patches"],
         ["One model", "none", "no", "0.0512", "0.0596"],
         ["Ensemble", "none", "no", "0.0489", "0.0574"],
         ["One model", "none", "yes", "0.0469", "0.0596"],
         ["Ensemble", "none", "yes", "0.0453", "0.0575"],
+        ["Ensemble", "offset <i>μ</i> only, no network", "yes", "0.0445", "0.0565"],
         ["One model", "trained on one model", "no", "0.0489±0.0009", "0.0520±0.0007"],
         ["One model", "trained on one model", "yes", "0.0416±0.0007", "0.0527±0.0009"],
         ["Ensemble", "trained on one model", "no", "0.0467±0.0009", "0.0497±0.0006"],
@@ -330,11 +340,14 @@ BODY = [
           "input, and reporting the two separately, as in Table 3, makes results easier to interpret."),
     ("h2", "4.7.  Limitations"),
     ("p", "The study has several limitations. The copy rule depends on the protocol: it is effective because the target is "
-          "selected with the same cloud detector, and about 40% of the total gain comes from it alone; on cloudy patches "
+          "selected with the same cloud detector, and about 40% of the total gain comes from it alone; on target-absent patches "
           "the gain of 12% over the strongest baseline is due to the head. The gain is uneven across sites, and two of 13 ROIs become "
           "worse. The validation split is small (three ROIs, of which one separates the methods), so the choice between "
           "variants rests on limited evidence; on that split the method improves on the strongest baseline by less than 1%. The head "
-          "was trained on three regions and on a subset of the training split. Structural similarity does not improve, "
+          "was trained on three regions and on a subset of the training split. The base model was itself trained on that "
+          "split, so its predictions there are in-sample and its residuals differ from those on unseen scenes; out-of-fold "
+          "predictions, the usual practice when one model is stacked on another, were not available. The offset <i>μ</i> "
+          "and the scale <i>σ</i> were estimated on the single model and are applied to the ensemble unchanged. Structural similarity does not improve, "
           "which means that fine spatial detail under cloud is not recovered. The ensemble multiplies the inference cost of "
           "the base model by five. Finally, only one base model and one data set were examined."),
 
@@ -349,7 +362,7 @@ BODY = [
           "exists. Terrain covariates and flip averaging did not help."),
     ("p", "The results also show that the standard protocol contains a large share of patches whose target is available "
           "among the inputs, so scores should be reported separately for these patches. Future work will train the head "
-          "on all regions with a single configuration, test it on other base models and data sets, and address the "
+          "on all regions, test it on other base models and data sets, and address the "
           "recovery of spatial detail, for which a generative refinement of the corrected image is a natural candidate."),
 ]
 

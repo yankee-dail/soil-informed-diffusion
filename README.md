@@ -15,15 +15,16 @@ The base model stays frozen and three inexpensive components are added:
 
 ## Results
 
-Official UnCRtainTS test protocol, five regions, 3,716 patches. "Cloudy" are the 2,911 patches
+Official UnCRtainTS test protocol, five regions, 3,716 patches. "Target-absent" are the 2,911 patches
 whose target is not one of the inputs. The head is trained three times
 with one configuration (mean ± standard deviation).
 
-| Method | RMSE | Cloudy RMSE | SAM |
+| Method | RMSE | Target-absent RMSE | SAM |
 |---|---|---|---|
 | UnCRtainTS, one model | 0.0512 | 0.0596 | 10.21 |
 | UnCRtainTS, ensemble of five | 0.0489 | 0.0574 | 10.22 |
 | Ensemble + copy rule (strongest baseline) | 0.0453 | 0.0575 | 9.49 |
+| Ensemble + mean residual offset, no network + copy rule | 0.0445 | 0.0565 | |
 | Head on one model + copy rule | 0.0416 ± 0.0007 | 0.0527 ± 0.0009 | 8.45 |
 | **Head on ensemble + copy rule (proposed)** | **0.0398 ± 0.0006** | **0.0504 ± 0.0008** | 8.42 |
 
@@ -52,6 +53,8 @@ flip averaging gave no measurable gain.
 | `diffusion/terrain.py` | SRTM elevation, slope and wetness proxy per patch |
 | `diffusion/my_adapter.py` | plugs a trained head into the evaluation |
 | `diffusion/final_table.py` | tables and paired tests from the per-patch metrics |
+| `diffusion/offset_baseline.py` | offset-only baseline (no network) and a per-patch offset oracle |
+| `diffusion/inference_time.py` | inference time per patch of the base models, the head and the cloud detector |
 | `sen12mscrts/eval_sen12mscrts.py` | evaluation (RMSE, PSNR, SSIM, SAM), per-patch output |
 | `metrics.py`, `tests/test_metrics.py` | the metrics, cross-checked against the UnCRtainTS code |
 | `scripts/final_runs.sh`, `scripts/retrain_seed0.sh` | the queues that produced `results_diffusion/final/` |

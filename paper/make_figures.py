@@ -4,7 +4,7 @@ Pillow only (no matplotlib in this environment).
     .venv/Scripts/python.exe paper/make_figures.py            # all three -> paper/figures/
     .venv/Scripts/python.exe paper/make_figures.py 1 2        # only the ones that need no model
 
-1: pipeline diagram. 2: RMSE on cloudy patches per test ROI (strongest baseline against the method).
+1: pipeline diagram. 2: RMSE on target-absent patches per test ROI (strongest baseline against the method).
 3: examples (inputs, UnCRtainTS ensemble, method, target); runs the head (seed 2) on four patches.
 """
 from __future__ import annotations
@@ -74,7 +74,7 @@ def fig_pipeline():
     box(xs[0], y2, bw, bh, "s2cloudless masks\nof the 3 input dates\n(recomputed)", (242, 242, 242))
     box(xs[1], y1, bw - 40, bh, "UnCRtainTS\n5 pretrained models\n(frozen), mean", (227, 227, 227))
     box(xs[2], y1, bw - 40, bh, "Correction head\nU-Net, 6.7 M parameters\n(trained)", (207, 224, 243))
-    box(xs[3], y1, bw - 5, bh, "Corrected image\nB + M·R + (1 − M)·o", (255, 255, 255))
+    box(xs[3], y1, bw - 5, bh, "Corrected image\nclip(B + μ + σ·Z, 0, 1)", (255, 255, 255))
     box(xs[2], y2, bw - 40, bh, "Copy rule\nan input date with\nzero cloud cover?", (251, 233, 201))
     box(xs[3], y2, bw - 5, bh, "Output", (255, 255, 255), fb)
     ym = y1 + bh / 2
@@ -82,7 +82,7 @@ def fig_pipeline():
     arrow(d, (xs[1] + bw - 40, ym), (xs[2], ym))
     d.text(((xs[1] + bw - 40 + xs[2]) / 2, ym - 14), "B", font=font(8, "i"), fill=INK, anchor="ms")
     arrow(d, (xs[2] + bw - 40, ym), (xs[3], ym))
-    d.text(((xs[2] + bw - 40 + xs[3]) / 2, ym - 14), "R, o", font=font(8, "i"), fill=INK, anchor="ms")
+    d.text(((xs[2] + bw - 40 + xs[3]) / 2, ym - 14), "Z", font=font(8, "i"), fill=INK, anchor="ms")
     # the inputs also feed the head: a line over the top
     xa, xb, yt = xs[0] + bw / 2, xs[2] + (bw - 40) / 2, 40
     d.line([(xa, y1 - 70), (xa, yt), (xb, yt)], fill=INK, width=4)
@@ -120,7 +120,7 @@ def fig_roi():
         d.text((L - 16, Y(v)), f"{v:.2f}", font=f, fill=INK, anchor="rm")
     d.line([(L, T), (L, B)], fill=INK, width=3)
     lab = Image.new("RGBA", (900, 60), (255, 255, 255, 0))
-    ImageDraw.Draw(lab).text((450, 30), "RMSE on cloudy patches", font=f, fill=INK, anchor="mm")
+    ImageDraw.Draw(lab).text((450, 30), "RMSE on target-absent patches", font=f, fill=INK, anchor="mm")
     lab = lab.rotate(90, expand=True)
     im.paste(lab, (30, int((T + B) / 2 - lab.size[1] / 2)), lab)
     step = (R - L) / len(rows)

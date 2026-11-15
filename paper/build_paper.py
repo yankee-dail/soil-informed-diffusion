@@ -4,7 +4,7 @@
 
 Takes the submitted .docx as the template (page setup, headers and footers, title block, abstract
 table, declarations, biographies) and replaces title, abstract, keywords, sections 1-5, the
-references and the figures with paper/content.py. Output: paper/cloud_removal_ijai.docx.
+references and the figures with paper/content.py. Output: paper/34781-73836-1-SM.docx.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 import content as C
 
 TEMPLATE = os.path.join(HERE, "template", "34781-73836-1-SM.docx")
-OUT = os.path.join(HERE, "cloud_removal_ijai.docx")
+OUT = os.path.join(HERE, "34781-73836-1-SM.docx")
 FIGDIR = os.path.join(HERE, "figures")
 TEXT_W = 8788                      # text width, twentieths of a point
 EMU_PER_DXA = 635
@@ -279,6 +279,12 @@ def main():
     tail[k] = set_par_text(tail[k], "The data that support the findings", "\x01")
     tail[k] = re.sub(r"<w:r>(?:(?!<w:r>).)*?\x01</w:t></w:r>", lambda m: runs(C.DATA_AVAILABILITY), tail[k], flags=re.S)
     assert "\x01" not in tail[k]
+    # CRediT table: the authors state no funding, so the Fu column (last cell of each author row) stays empty
+    def no_fu(m):
+        row = m.group(0)
+        i = row.rfind("<w:tc>")
+        return row[:i] + row[i:].replace("✔", "")
+    tail = [re.sub(r"<w:tr[ >].*?</w:tr>", no_fu, x, flags=re.S) if x.startswith("<w:tbl") else x for x in tail]
     refs = [p_ref(n + 1, C.REFS[key]) for n, key in enumerate(order)]
     unused = [k for k in C.REFS if k not in order]
     assert not unused, unused
