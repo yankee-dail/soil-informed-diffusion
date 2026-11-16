@@ -292,6 +292,17 @@ def main():
 
     new_doc = doc[:b0] + "".join(front + body + tail + refs + end) + doc[s0:]
     assert "image3.png" not in new_doc and 'r:embed="rId8"' not in new_doc
+    # language fixes in text kept from the template (no change of content)
+    for old, new in [
+        ("regarding the publication of this article </w:t>", "regarding the publication of this article.</w:t>"),
+        ("Sviatoslav Baluk Master Degree from Lviv Polytechnic National University. He is currently assistant, "
+         "Department of Automated Control Systems.",
+         "Sviatoslav Baluk received the master’s degree from Lviv Polytechnic National University. He is currently "
+         "an assistant at the Department of Automated Control Systems."),
+        ("received the philosophy of doctorate degree in", "received the Doctor of Philosophy degree in"),
+    ]:
+        assert new_doc.count(old) == 1, old
+        new_doc = new_doc.replace(old, new)
     files["word/document.xml"] = new_doc.encode("utf-8")
 
     r = files["word/_rels/document.xml.rels"].decode("utf-8")
