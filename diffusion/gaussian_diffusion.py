@@ -1,4 +1,4 @@
-"""Epsilon-prediction Gaussian diffusion with a cosine schedule and DDIM sampling."""
+"""Gaussian diffusion (epsilon- or v-prediction) with a cosine schedule and DDIM sampling."""
 from __future__ import annotations
 
 import torch
@@ -43,40 +43,64 @@ class GaussianDiffusion:
         ac = self.alphas_cumprod[t]
         return ac / (1.0 - ac)
 
-    def training_loss(self, net, x0, cond, t=None, weighting="uniform", gamma=5.0):
-        """Epsilon MSE over x0 (B, C, H, W) and its conditioning.
+    def target(self, x0, noise, t, pred):
+        """What the network is trained to output: the noise ('eps') or the velocity ('v')."""
+        if pred == "eps":
+            return noise
+        if pred != "v":
+            raise ValueError(f"unknown prediction {pred!r}")
+        return self.sqrt_ac[t][:, None, None, None] * noise - self.sqrt_1m_ac[t][:, None, None, None] * x0
 
-        weighting='min_snr' applies min(SNR, gamma)/SNR per sample, which moves weight onto
-        the low-noise steps where fine detail is decided and where a uniformly weighted model
-        stays worst.
-        """
+    def split(self, x_t, out, t, pred):
+        """Network output at x_t -> (x0, eps). t is a scalar or (B,) step index."""
+        sa, sb = self.sqrt_ac[t], self.sqrt_1m_ac[t]
+        if sa.dim():
+            sa, sb = sa[:, None, None, None], sb[:, None, None, None]
+        if pred == "v":
+            return sa * x_t - sb * out, sb * x_t + sa * out
+        return (x_t - sb * out) / sa, out
+
+    def training_loss(self, net, x0, cond, t=None, weighting="uniform", gamma=5.0, pred="eps"):
         b = x0.shape[0]
         if t is None:
             t = torch.randint(0, self.T, (b,), device=x0.device)
         x_t, noise = self.q_sample(x0, t)
-        pred = net(x_t, cond, t)
+        out = net(x_t, cond, t)
+        target = self.target(x0, noise, t, pred)
         if weighting == "uniform":
-            return F.mse_loss(pred, noise)
+            return F.mse_loss(out, target)
         if weighting != "min_snr":
             raise ValueError(f"unknown weighting {weighting!r}")
+        # min(SNR, gamma) in x0 terms, expressed for the chosen target (Hang et al. 2023)
         snr = self.snr(t)
-        w = (torch.clamp(snr, max=gamma) / snr)[:, None, None, None]
-        return (w * (pred - noise) ** 2).mean()
+        w = torch.clamp(snr, max=gamma) / (snr if pred == "eps" else snr + 1.0)
+        return (w[:, None, None, None] * (out - target) ** 2).mean()
+
+    def default_start(self, pred, min_ac=1e-3):
+        """First sampling step. With eps-prediction, x0 = (x - sqrt(1-ac) eps) / sqrt(ac) divides
+        by ~5e-5 at t = T-1 under this schedule, so sampling starts at the last step where ac is
+        still usable. v-prediction recovers x0 stably everywhere and can start at T-1."""
+        if pred == "v":
+            return self.T - 1
+        return int((self.alphas_cumprod >= min_ac).nonzero().max())
 
     @torch.no_grad()
-    def ddim_sample(self, net, cond, shape, n_steps: int = 50, eta: float = 0.0, x0_clip: float = 6.0):
-        """DDIM sampling. x0_clip is in units of the standardised target, which reaches about 5 sigma."""
+    def ddim_sample(self, net, cond, shape, n_steps: int = 50, eta: float = 0.0, x0_clip: float = 6.0,
+                    pred: str = "eps", t_start=None):
         device = cond.device
         b = shape[0]
-        step_idx = torch.linspace(self.T - 1, 0, n_steps, dtype=torch.long, device=device)
+        t_start = self.default_start(pred) if t_start is None else t_start
+        step_idx = torch.linspace(t_start, 0, n_steps, device=device).round().long()
         x = torch.randn(shape, device=device)
         for i, t in enumerate(step_idx):
-            t_batch = t.expand(b)
-            eps = net(x, cond, t_batch)
+            out = net(x, cond, t.expand(b)).float()
             ac = self.alphas_cumprod[t]
             ac_prev = self.alphas_cumprod[step_idx[i + 1]] if i + 1 < n_steps else torch.tensor(1.0, device=device)
-            x0_pred = (x - torch.sqrt(1 - ac) * eps) / torch.sqrt(ac)
-            x0_pred = x0_pred.clamp(-x0_clip, x0_clip)
+            x0_pred, eps = self.split(x, out, t, pred)
+            if x0_clip is not None and x0_clip > 0:
+                x0_pred = x0_pred.clamp(-x0_clip, x0_clip)
+                eps = (x - torch.sqrt(ac) * x0_pred) / torch.sqrt(1.0 - ac)
+
             sigma = eta * torch.sqrt((1 - ac_prev) / (1 - ac)) * torch.sqrt(1 - ac / ac_prev)
             dir_xt = torch.sqrt((1 - ac_prev - sigma ** 2).clamp(min=0)) * eps
             noise = sigma * torch.randn_like(x) if eta > 0 else 0.0

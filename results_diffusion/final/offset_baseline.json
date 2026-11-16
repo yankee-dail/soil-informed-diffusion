@@ -1,0 +1,22 @@
+{
+ "ensemble + mu": {
+  "all": 0.0512,
+  "target_absent": 0.0572,
+  "no_clear_input": 0.0581
+ },
+ "ensemble + mu + copy rule": {
+  "all": 0.0445,
+  "target_absent": 0.0565,
+  "no_clear_input": 0.0581
+ },
+ "ensemble + oracle per-patch band offset": {
+  "all": 0.0283,
+  "target_absent": 0.0329,
+  "no_clear_input": 0.035
+ },
+ "ensemble + oracle per-patch band offset + copy rule": {
+  "all": 0.0293,
+  "target_absent": 0.0373,
+  "no_clear_input": 0.035
+ }
+}

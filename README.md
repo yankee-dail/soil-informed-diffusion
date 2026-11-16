@@ -1,155 +1,111 @@
-# Soil-informed conditional diffusion for cloud removal
+# Residual correction and clear-observation reuse for multitemporal cloud removal
 
-A conditional DDPM that reconstructs a cloud-free Sentinel-2 scene from T cloudy observations
-plus SAR, optionally conditioned on terrain covariates (elevation, slope, a concavity-based TWI
-proxy) derived from SRTM at each patch's real coordinates.
+Code and results for improving a pretrained multitemporal cloud removal model,
+[UnCRtainTS](https://github.com/PatrickTUM/UnCRtainTS), on
+[SEN12MS-CR-TS](https://patricktum.github.io/cloud_removal/) without retraining it.
+The base model stays frozen and three inexpensive components are added:
 
-Everything runs against the SEN12MS-CR-TS loader from
-[UnCRtainTS](https://github.com/PatrickTUM/UnCRtainTS), so the metrics are comparable with the
-numbers published for that dataset.
+1. **Residual correction head.** A U-Net with 6.7 M parameters takes the frozen prediction, the
+   three input dates of Sentinel-1 and Sentinel-2 and their cloud masks. It predicts a per-pixel
+   correction under cloud and one radiometric offset per band elsewhere.
+2. **Copy rule.** If a recomputed s2cloudless mask finds an input date cloud-free, that date is
+   returned unchanged.
+3. **Ensemble base.** At inference the mean of the five released UnCRtainTS checkpoints replaces
+   the single model. The head is not retrained.
 
-## Status
+## Results
 
-Pilot runs only. The pipeline is complete and verified end to end, but the model has been
-trained on a small subset (3 ROIs of `asiaWest`, ~824 samples) and does not yet reconstruct
-usable imagery. See `ЗАПУСК.md` for the full run log and what the numbers mean.
+Official UnCRtainTS test protocol, five regions, 3,716 patches. "Target-absent" are the 2,911 patches
+whose target is not one of the inputs. The head is trained three times
+with one configuration (mean ± standard deviation).
 
-| run | train set | augmentation | test/train eps error | RMSE | SSIM |
-|---|---|---|---|---|---|
-| 2 | 540 samples | no | 7.3x | 0.183 | 0.079 |
-| 3 | 824 samples | yes | 3.7x | 0.115 | 0.215 |
+| Method | RMSE | Target-absent RMSE | SAM |
+|---|---|---|---|
+| UnCRtainTS, one model | 0.0512 | 0.0596 | 10.21 |
+| UnCRtainTS, ensemble of five | 0.0489 | 0.0574 | 10.22 |
+| Ensemble + copy rule (strongest baseline) | 0.0453 | 0.0575 | 9.49 |
+| Ensemble + mean residual offset, no network + copy rule | 0.0445 | 0.0565 | |
+| Head on one model + copy rule | 0.0416 ± 0.0007 | 0.0527 ± 0.0009 | 8.45 |
+| **Head on ensemble + copy rule (proposed)** | **0.0398 ± 0.0006** | **0.0504 ± 0.0008** | 8.42 |
 
-`least_cloudy` on the same split scores RMSE 0.067 / SSIM 0.784, so the model is still well
-behind the trivial baseline. The gap between train and test error is the limiting factor, and
-it responds to dataset size: that is the lever to pull next.
+The full tables, including RMSE by patch group, paired tests with a bootstrap over regions of
+interest, and the validation scores, are in
+[results_diffusion/final/tables.md](results_diffusion/final/tables.md). Per-patch metrics of
+every method are stored next to it as `<name>.per_patch.npz`. The scores of an earlier first run
+that used 128-pixel crops are kept in `results_diffusion/final/seed0_crop128/` and are not used.
+
+Known limits: about 40% of the gain comes from the copy rule, which relies on the protocol
+choosing its target with the same cloud detector; the gain is uneven across sites (10 of 13
+regions of interest improve); structural similarity does not improve; terrain covariates and
+flip averaging gave no measurable gain.
 
 ## Layout
 
-| path | what it does |
+| Path | What it does |
 |---|---|
-| `diffusion/model.py` | conditional UNet (epsilon predictor) |
-| `diffusion/gaussian_diffusion.py` | cosine-schedule DDPM loss, DDIM sampler |
-| `diffusion/data.py` | batch to (x0, cond) tensors, per-band standardisation |
-| `diffusion/terrain.py` | SRTM fetch, elevation/slope/TWI per patch, cached |
-| `diffusion/train.py` | training loop, checkpointing, augmentation |
-| `diffusion/my_adapter.py` | plugs a checkpoint into the eval harness |
-| `diffusion/check_overfit.py` | train vs test epsilon error |
-| `diffusion/make_figure.py` | qualitative RGB figure |
-| `sen12mscrts/eval_sen12mscrts.py` | evaluation harness (RMSE/PSNR/SSIM/SAM) |
-| `sen12mscrts/compare.py` | comparison table against published numbers |
-| `run_training.sh` | driver for every stage: download, terrain, train, eval |
-| `scripts/` | one entry point per stage |
+| `diffusion/model.py` | the head (U-Net used as a deterministic regressor) |
+| `diffusion/data.py` | input tensor, blend mask, loss terms, copy rule |
+| `diffusion/train.py` | training loop, validation, early stopping, resume |
+| `diffusion/patch_cache.py` | on-disk cache of patches (inputs, targets, masks, base predictions) |
+| `diffusion/official_protocol.py` | adds the official test targets to a cache |
+| `diffusion/s2cloudless_cache.py` | recomputes s2cloudless masks of the inputs |
+| `diffusion/uncrtaints_adapter.py`, `unc_ensemble.py` | frozen base model and its five-model mean |
+| `diffusion/terrain.py` | SRTM elevation, slope and wetness proxy per patch |
+| `diffusion/my_adapter.py` | plugs a trained head into the evaluation |
+| `diffusion/final_table.py` | tables and paired tests from the per-patch metrics |
+| `diffusion/offset_baseline.py` | offset-only baseline (no network) and a per-patch offset oracle |
+| `diffusion/inference_time.py` | inference time per patch of the base models, the head and the cloud detector |
+| `sen12mscrts/eval_sen12mscrts.py` | evaluation (RMSE, PSNR, SSIM, SAM), per-patch output |
+| `metrics.py`, `tests/test_metrics.py` | the metrics, cross-checked against the UnCRtainTS code |
+| `scripts/final_runs.sh`, `scripts/retrain_seed0.sh` | the queues that produced `results_diffusion/final/` |
+| `paper/` | manuscript text, build script and figure script |
+| `results_diffusion/final/` | results used in the paper |
+| `results_diffusion/` (other files), `legacy/` | earlier experiments, kept for the record |
 
-## Running it, start to finish
+## Reproducing
 
-Each script checks its prerequisites and stops with a clear message if something is missing,
-so the order below is also the order in which things can go wrong. Steps 2 and 5 take hours;
-run them under `tmux`. Any step can be repeated: finished work is skipped and training resumes
-from its last checkpoint.
+Requirements: Python 3.10, a GPU with 6 GB of memory, the packages in
+`diffusion/requirements.txt`, a clone of UnCRtainTS, its released checkpoints and precomputed
+cloud statistics, and the SEN12MS-CR-TS regions you want to use (`scripts/download.sh`,
+`scripts/download_all.sh`). `scripts/setup.sh` creates the environment and clones UnCRtainTS.
 
-```bash
-git clone git@github.com:yankee-dail/soil-informed-diffusion.git
-cd soil-informed-diffusion
-```
-
-**1. Environment** — virtualenv, dependencies, UnCRtainTS, then a smoke test on synthetic
-data. A few minutes, no GPU or dataset needed. If this fails, nothing below will work.
-
-```bash
-scripts/setup.sh
-```
-
-**2. Data.** Either the whole dataset, which is what makes the evaluation comparable with the
-published table, or a subset to try things out. Sizes are per region, train and test, S2 and
-S1 together: asiaWest 86 GiB, africa 95, america 105, asiaEast 119, europa 213, all five 617.
+The pipeline works on patch caches, so the raw data is read once:
 
 ```bash
-scripts/download_all.sh -n                    # how much space is needed vs free
-scripts/download_all.sh                       # all five regions, 617 GiB
-scripts/download_all.sh -j 3 -d /mnt/data     # three at a time, elsewhere
+cd diffusion
+python official_protocol.py --region america --stats <precomputed statistics as JSON>   # per test region
+python s2cloudless_cache.py ../patch_cache      # our own s2cloudless masks, every cache
+python unc_ensemble.py ../patch_cache           # five-model mean of the base prediction
+bash ../scripts/final_runs.sh                   # trainings, evaluations, tables (resumable)
+bash ../scripts/retrain_seed0.sh                # seed 0 with the recipe of seeds 1 and 2
+python final_table.py ../results_diffusion/final
 ```
 
-A smaller start, and the validation ROI, which is a separate download and without which there
-is no `best.pt`:
+A single evaluation, for example the proposed method with one trained head:
 
 ```bash
-scripts/download.sh                           # 2 train + 1 test ROI of asiaWest, ~65 GB
-scripts/download.sh asiaWest "ROIs1868/127" ""  # the asiaWest validation ROI
+cd diffusion
+PYTHONPATH=. DIFF_CKPT=runs/uncs_terrain_america-africa-asiaEast_seed1/best.pt \
+DIFF_TERRAIN=terrain_cache DIFF_COPY_CLEAR=0 \
+python ../sen12mscrts/eval_sen12mscrts.py --region america,africa,asiaEast,asiaWest,europa \
+    --split test --cloud_masks cloud_cloudshadow_mask --cache_dir ../patch_cache \
+    --protocol official --batch_size 8 --base_pred 1 --base_file unc_pred_ens.npy --s2c 1 \
+    --model my_adapter:predict --out ../results_diffusion/final/example.json
 ```
 
-**3. Terrain covariates** — SRTM elevation, slope and a TWI proxy per patch. Minutes, no GDAL
-required. Skip only if training with `USE_TERRAIN=0`; the ablation is meaningless without it.
+`DIFF_COPY_CLEAR=-1` turns the copy rule off; `--base_file unc_pred.npy` uses the single model.
 
-```bash
-scripts/terrain.sh
-```
+Trained checkpoints and patch caches are not in the repository (size).
 
-**4. Timing** — measure seconds per step before committing to a long run.
+## Paper
 
-```bash
-scripts/speed.sh
-```
+`paper/content.py` holds the text, tables and references; `paper/build_paper.py` builds the
+Word file in the journal template; `paper/make_figures.py` draws the figures from the stored
+results.
 
-**5. Training and evaluation.** Each variant trains two models, with and without terrain
-conditioning, and evaluates both against the `least_cloudy` baseline.
+## History
 
-```bash
-scripts/variants.sh                           # both variants, then a side-by-side table
-scripts/variants.sh base                      # just the first
-VARIANT=v2 scripts/train.sh --fresh           # one variant by hand
-```
-
-On a machine with a real GPU and the whole dataset:
-
-```bash
-REGION=all CLOUD_MASKS=s2cloudless_mask EPOCHS=100 BATCH_SIZE=16 PATCH=128 \
-    NUM_WORKERS=16 PATIENCE=10 SNAPSHOT_EVERY=10 scripts/variants.sh
-```
-
-`REGION=all` selects the authors' official split, whose test set spans every continent; it
-applies to training and evaluation only, since the archives are published per region.
-`CLOUD_MASKS=s2cloudless_mask` is the authors' own detector and belongs in any run whose
-numbers are meant to be compared with theirs — it segfaults on macOS but is fine on Linux.
-
-**6. Report** — train versus test error, the metrics table and a qualitative figure.
-
-```bash
-scripts/report.sh                             # VARIANT=v2 scripts/report.sh for the other
-scripts/eval.sh 50                            # a quick evaluation on 50 samples
-EVAL_CKPT=best.pt scripts/eval.sh             # score the best epoch instead of the last
-```
-
-Results land in `results_diffusion/` as `least_cloudy.json` and `<variant>_terrain.json`,
-`<variant>_noterrain.json`, with the figure in `diffusion/figure_<variant>.png`.
-
-### Variants
-
-Two independent answers, sharing only the data and the terrain cache:
-
-| variant | diffusion target | loss weighting |
-|---|---|---|
-| `base` | the scene itself | uniform |
-| `v2` | residual from the least cloudy input frame | min-SNR |
-
-Separate run directories, separate band statistics and separate result files, so neither can
-influence the other.
-
-### Settings
-
-Everything is an environment variable. The ones that matter most:
-
-| | default | |
-|---|---|---|
-| `EPOCHS` | 40 | |
-| `BATCH_SIZE` | 8 | 16-32 on a 4090 |
-| `PATCH` | 0 | 128 adds random crops |
-| `NUM_WORKERS` | 6 | set to the core count; cloud masks are CPU-bound |
-| `SEED` | 0 | vary it to repeat the ablation |
-| `EMA` | 0.999 | sampling uses these weights |
-| `PATIENCE` | 0 | stop after N epochs without a better validation loss |
-| `EVAL_SAMPLES` | 1 | average several diffusion draws |
-| `CLOUD_MASKS` | `cloud_cloudshadow_mask` | `s2cloudless_mask` for published comparability |
-
-`run_training.sh` is the underlying driver, selected by `STAGES`; the scripts are thin
-wrappers around it. The full runbook, including hardware notes, known failures and what the
-numbers do and do not mean, is in `ЗАПУСК.md`.
+The repository began as a terrain-conditioned diffusion model for cloud removal ("soil-informed
+diffusion"), hence its name. Terrain conditioning did not help, and the diffusion model was
+replaced by the correction head described above. The earlier graph-interpolation benchmark,
+pilot runs and run notes are in `legacy/`.

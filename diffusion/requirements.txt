@@ -6,3 +6,4 @@ pyproj
 tqdm
 s2cloudless
 natsort
+pillow

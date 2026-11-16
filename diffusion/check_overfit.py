@@ -70,7 +70,8 @@ def main():
                 if n >= a.n:
                     break
                 b = torch.utils.data.default_collate([ds[i]])
-                x0, cond = build_conditioning(b, cache, stats)
+                x0, cond = build_conditioning(b, cache, stats, cond_stats=ck.get("cond_stats"),
+                                              residual=ck.get("target_mode") == "residual")
                 x0, cond = x0.to(device), cond.to(device)
                 for t in TS:
                     tb = torch.full((x0.shape[0],), t, device=device, dtype=torch.long)

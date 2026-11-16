@@ -1,9 +1,4 @@
-"""Small conditional UNet (epsilon-predictor) for the soil-informed diffusion cloud-removal
-model. Conditioning = concatenation of: the T cloudy Sentinel-2 input frames, their per-frame
-coverage broadcast as constant maps, optional SAR (S1) frames, and optional terrain covariates
-(elevation / slope / TWI), all channel-concatenated with the noisy target x_t at every step.
-Kept deliberately small (a few M params) so it trains on a single consumer GPU.
-"""
+"""Small conditional UNet (epsilon-predictor) for the soil-informed diffusion cloud-removal model."""
 from __future__ import annotations
 
 import math
@@ -24,6 +19,22 @@ def timestep_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
     return emb
 
 
+class SEBlock(nn.Module):
+    def __init__(self, ch: int, reduction: int = 4):
+        super().__init__()
+        mid = max(ch // reduction, 8)
+        self.fc = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(ch, mid, 1),
+            nn.SiLU(),
+            nn.Conv2d(mid, ch, 1),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.fc(x)
+
+
 class ResBlock(nn.Module):
     def __init__(self, ch_in, ch_out, temb_dim):
         super().__init__()
@@ -32,12 +43,14 @@ class ResBlock(nn.Module):
         self.temb = nn.Linear(temb_dim, ch_out)
         self.norm2 = nn.GroupNorm(8, ch_out)
         self.conv2 = nn.Conv2d(ch_out, ch_out, 3, padding=1)
+        self.se = SEBlock(ch_out)
         self.skip = nn.Conv2d(ch_in, ch_out, 1) if ch_in != ch_out else nn.Identity()
 
     def forward(self, x, temb):
         h = self.conv1(F.silu(self.norm1(x)))
         h = h + self.temb(F.silu(temb))[:, :, None, None]
         h = self.conv2(F.silu(self.norm2(h)))
+        h = self.se(h)
         return h + self.skip(x)
 
 
@@ -53,34 +66,31 @@ class Down(nn.Module):
 class Up(nn.Module):
     def __init__(self, ch):
         super().__init__()
-        self.op = nn.ConvTranspose2d(ch, ch, 4, stride=2, padding=1)
+        self.conv = nn.Conv2d(ch, ch, 3, padding=1)
 
     def forward(self, x):
-        return self.op(x)
+        x = F.interpolate(x, scale_factor=2.0, mode="nearest")
+        return self.conv(x)
 
 
 class UNet(nn.Module):
-    """cond_ch: number of conditioning channels concatenated to the noisy target.
-    out_ch: number of predicted channels (= S2_BANDS)."""
-
-    def __init__(self, cond_ch: int, out_ch: int = S2_BANDS, base: int = 48, mults=(1, 2, 3, 4)):
+    def __init__(self, cond_ch: int, out_ch: int = S2_BANDS, base: int = 48, mults=(1, 2, 3, 4),
+                 x_ch=None):
         super().__init__()
         temb_dim = base * 4
         self.temb_mlp = nn.Sequential(nn.Linear(base, temb_dim), nn.SiLU(), nn.Linear(temb_dim, temb_dim))
         self.base = base
-        in_ch = out_ch + cond_ch
+        in_ch = (x_ch or out_ch) + cond_ch   # x_ch: channels of x_t when out_ch carries extra heads
         self.in_conv = nn.Conv2d(in_ch, base, 3, padding=1)
 
         chs = [base * m for m in mults]
         self.downs = nn.ModuleList()
         self.down_samplers = nn.ModuleList()
         prev = base
-        skip_chs = [base]
         for c in chs:
             self.downs.append(ResBlock(prev, c, temb_dim))
             self.down_samplers.append(Down(c))
             prev = c
-            skip_chs.append(c)
 
         self.mid1 = ResBlock(prev, prev, temb_dim)
         self.mid2 = ResBlock(prev, prev, temb_dim)
@@ -111,7 +121,6 @@ class UNet(nn.Module):
         for res, up in zip(self.ups, self.up_samplers):
             h = up(h)
             skip = skips.pop()
-
             if h.shape[-2:] != skip.shape[-2:]:
                 h = F.interpolate(h, size=skip.shape[-2:], mode="nearest")
             h = torch.cat([h, skip], dim=1)
