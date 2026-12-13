@@ -288,6 +288,29 @@ def grad_loss(out, x0, mask, stats):
     return dx.mean() + dy.mean()
 
 
+BASE_CH = slice(52, 65)  # the base prediction in cond (T = 3): after S2 (39), coverage (3), S1 (6), terrain (4)
+
+
+def ssim_loss(full, x0, cond, stats, cond_stats, size=11, sigma=1.5):
+    """1 - SSIM (as metrics.py: 11 x 11 Gaussian window, zero padding, data range 1) between the full
+    output and the target, both in reflectance: residual (standardised by stats) + the base, which
+    cond carries standardised by cond_stats. Needs T = 3 inputs and a base (--base 1)."""
+    base = denormalise(cond[:, BASE_CH].float(), cond_stats, clamp=False)
+    p = (denormalise(full.float(), stats, clamp=False) + base).clamp(0, 1)
+    y = (denormalise(x0.float(), stats, clamp=False) + base).clamp(0, 1)
+    ax = torch.arange(size, dtype=torch.float32, device=p.device) - size // 2
+    g = torch.exp(-ax ** 2 / (2 * sigma ** 2))
+    g = (g / g.sum()).view(1, 1, 1, -1).repeat(p.shape[1], 1, 1, 1)
+    f = lambda z: torch.nn.functional.conv2d(
+        torch.nn.functional.conv2d(z, g, padding=(0, size // 2), groups=z.shape[1]),
+        g.transpose(2, 3), padding=(size // 2, 0), groups=z.shape[1])
+    c1, c2 = 0.01 ** 2, 0.03 ** 2
+    m1, m2 = f(y), f(p)
+    s1, s2, s12 = f(y * y) - m1 * m1, f(p * p) - m2 * m2, f(y * p) - m1 * m2
+    smap = ((2 * m1 * m2 + c1) * (2 * s12 + c2)) / ((m1 * m1 + m2 * m2 + c1) * (s1 + s2 + c2))
+    return 1 - smap.mean()
+
+
 class Prepare:
     """DataLoader collate_fn: samples -> (x0, cond), so conditioning, crops and augmentation run in
     the loader workers instead of the training process."""
