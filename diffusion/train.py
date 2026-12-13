@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "sen12mscrts"))
 from model import UNet
 from gaussian_diffusion import GaussianDiffusion
 from data import (Prepare, build_conditioning, cond_blend_mask, cond_channels, band_stats, reference_frame,
-                  mix_output, MIX_HEADS, grad_loss, shift_output, SHIFT_HEADS)
+                  mix_output, MIX_HEADS, grad_loss, shift_output, SHIFT_HEADS, ssim_loss)
 from inference import predict_x0, to_reflectance
 from patch_cache import CachedDataset, cached, find_cache, _finish
 try:
@@ -282,6 +282,8 @@ def main():
                          "pixels that are flagged but clear")
     ap.add_argument("--grad_loss", type=float, default=0.0,
                     help="weight of an L1 loss on spatial gradients under the clouds (sharper output)")
+    ap.add_argument("--ssim_loss", type=float, default=0.0,
+                    help="weight of 1 - SSIM of the full output in reflectance (needs --shift 1 --base 1)")
     ap.add_argument("--mask_dilate", type=int, default=0,
                     help="pixels by which the blend mask grows past the detected clouds")
     ap.add_argument("--loss_weight", default="min_snr", choices=["uniform", "min_snr"])
@@ -462,6 +464,8 @@ def main():
                         # every pixel counts: the clear ones are corrected by the offset head now
                         full = shift_output(out, cond)
                         loss = regression_loss(full, x0, None)
+                        if a.ssim_loss:
+                            loss = loss + a.ssim_loss * ssim_loss(full, x0, cond, stats, cond_stats)
                         out = out[:, :13]
                     else:
                         loss = regression_loss(out, x0, cond_blend_mask(cond) if a.blend else None)
@@ -521,7 +525,7 @@ def main():
                     "target_mode": a.target, "loss_weight": a.loss_weight,
                     "objective": a.objective, "pred": a.pred,
                     "blend": int(a.blend), "mask_dilate": a.mask_dilate, "mix": int(a.mix),
-                    "mask_noise": a.mask_noise, "grad_loss": a.grad_loss, "shift": int(a.shift), "base": int(a.base), "base_file": a.base_file,
+                    "mask_noise": a.mask_noise, "grad_loss": a.grad_loss, "ssim_loss": a.ssim_loss, "shift": int(a.shift), "base": int(a.base), "base_file": a.base_file,
                     "s2c": int(a.s2c), "target_rule": a.target_rule, "val_protocol": a.val_protocol,
                     "ema": ema.state_dict() if ema is not None else None,
                     "val": val, "val_rmse": rmse, "best_val": best_val}, ck_path)
